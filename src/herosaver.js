@@ -27,9 +27,14 @@ window.saveObj = subdivisions => {
 }
 
 // export character with armature (skeleton) + skin weights as glTF, for Blender & co.
-// options: { pose: 'bind' | 'current', scale: 1, binary: true }
+// options: { pose: 'bind' | 'current', scale: 1, binary: true, armatures: true }
+// armatures: also include every skeleton as a separate armature in T-pose and in the on-screen pose
 const exportRig = (options = {}) => new Promise(resolve => {
   const { scene, animations } = buildRig(character, { mirroredPose: !!character.data.mirroredPose, ...options })
+  if (options.armatures !== false) {
+    const extra = buildArmatures(character, { scale: options.scale, usefulOnly: options.usefulOnly, pose: 'both' })
+    for (const child of [...extra.children]) scene.add(child)
+  }
   const binary = options.binary !== false
   new GLTFExporter().parse(scene, result => {
     if (binary) {

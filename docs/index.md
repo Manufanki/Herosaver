@@ -57,7 +57,9 @@ Options:
 //                          The pose you see on screen is stored as a one-frame action called "Pose".
 //       'current'        - mesh and armature rest pose are exactly what you see on screen.
 // scale: uniform scale of the whole export (default 1)
+// armatures: also add every skeleton as extra armatures "<name>_TPose" and "<name>_Pose" (default true)
 g().then(() => saveGlb({ pose: 'bind', scale: 1 }))
+g().then(() => saveGlb({ armatures: false }))
 g().then(() => saveGlb({ pose: 'current' }))
 ```
 
