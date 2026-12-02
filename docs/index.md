@@ -14,6 +14,7 @@ You can drag these to your bookmark-bar:
 
 - [Hero STL](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveStl()))())
 - [Hero OBJ](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveObj()))())
+- [Hero GLB (rigged)](javascript:(() => fetch('https://raw.githubusercontent.com/Manufanki/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGlb()))())
 
 
 Go to the page and click the bookmarklet, and it will save the file for you.
@@ -37,10 +38,30 @@ g().then(() => saveStl())
 // get OBJ file
 g().then(() => saveObj())
 
+// get GLB file with armature (skeleton) + skin weights, e.g. for Blender
+g().then(() => saveGlb())
+
 // or
 // subdivide 2 (increase smoothing quality)
 g().then(() => saveStl(2))
 ```
+
+### Rigged export (armature + weights)
+
+`saveGlb()` (binary `.glb`) and `saveGltf()` (`.gltf` JSON) export the character as skinned meshes with one shared armature and all skin weights (more than 4 influences per vertex are kept as `JOINTS_1`/`WEIGHTS_1` etc.). STL and OBJ cannot hold a rig, so use these for animation/posing.
+
+Options:
+
+```js
+// pose: 'bind' (default) - the armature rest pose is the model's bind pose (clean rig for re-posing).
+//                          The pose you see on screen is stored as a one-frame action called "Pose".
+//       'current'        - mesh and armature rest pose are exactly what you see on screen.
+// scale: uniform scale of the whole export (default 1)
+g().then(() => saveGlb({ pose: 'bind', scale: 1 }))
+g().then(() => saveGlb({ pose: 'current' }))
+```
+
+In Blender use *File > Import > glTF 2.0 (.glb/.gltf)*. With `pose: 'bind'`, select the armature and assign the "Pose" action (Dope Sheet > Action Editor) to see the on-screen pose. Smoothing/subdivision is not applied to the rigged export; add a *Subdivision Surface* modifier in Blender instead.
 
 ### development
 
