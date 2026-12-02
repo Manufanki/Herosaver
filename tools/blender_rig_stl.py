@@ -1,5 +1,11 @@
 """
-Rig your own (e.g. purchased) posed STL with an armature exported by Herosaver.
+Rig meshes with an armature exported by Herosaver.
+
+Two cases (CONFIG['mesh_pose']):
+  'tpose' - meshes from saveGlb() whose weights could not be exported: they already sit in the bind
+            pose, exactly on "<name>_TPose". Select them and run: they get automatic weights on
+            the _TPose armature and (optionally) are posed like "<name>_Pose". No manual alignment.
+  'pose'  - your own posed mesh (e.g. an STL), aligned by hand onto "<name>_Pose" (see below).
 
 Workflow in Blender (Scripting tab, open this file, adjust CONFIG, run):
 
@@ -21,6 +27,10 @@ import re
 import bpy
 
 CONFIG = {
+    # 'tpose': selected meshes are in bind pose (saveGlb parts); 'pose': selected meshes are posed
+    'mesh_pose': 'tpose',
+    # in 'tpose' mode: afterwards pose the rig like the on-screen pose
+    'to_pose': True,
     # armature names as imported (Blender may append .001 etc.)
     'pose_armature': 'human_Pose',
     'tpose_armature': 'human_TPose',
@@ -128,7 +138,19 @@ def run(cfg=CONFIG, meshes=None):
         bpy.ops.object.mode_set(mode='OBJECT')
     meshes = meshes or [o for o in bpy.context.selected_objects if o.type == 'MESH']
     if not meshes:
-        raise RuntimeError('Select your STL mesh object(s) first')
+        raise RuntimeError('Select your mesh object(s) first')
+
+    if cfg.get('mesh_pose', 'pose') == 'tpose':
+        arm = find_object(cfg['tpose_armature'])
+        set_deform_bones(arm, cfg)
+        prepare_meshes(meshes, dict(cfg, merge_distance=0))
+        bind(meshes, arm)
+        print('[herosaver] bound', [m.name for m in meshes], 'to', arm.name)
+        if cfg.get('to_pose'):
+            pose_like(arm, find_object(cfg['pose_armature']))
+            print('[herosaver] posed like', cfg['pose_armature'])
+        return
+
     arm = find_object(cfg['pose_armature'])
     tpose = find_object(cfg['tpose_armature']) if cfg['to_tpose'] else None
 
