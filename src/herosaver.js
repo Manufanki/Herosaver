@@ -6,6 +6,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { saveAs } from 'file-saver'
 import { character, getName, process } from './utils'
 import { buildRig } from './rig'
+import { buildArmatures } from './armature'
 
 // export full scene as JSON (for debugging)
 // you can use this to load it later: https://threejs.org/docs/#api/en/loaders/ObjectLoader
@@ -45,3 +46,13 @@ window.saveGlb = options => exportRig({ ...options, binary: true })
 
 // export rigged character as glTF (JSON, embedded buffers)
 window.saveGltf = options => exportRig({ ...options, binary: false })
+
+// export only the skeleton(s) in bind pose (T/A-pose) as GLB, one armature per skeleton
+// options: { scale: 1, usefulOnly: false }
+window.saveArmature = (options = {}) => new Promise(resolve => {
+  const scene = buildArmatures(character, options)
+  new GLTFExporter().parse(scene, result => {
+    saveAs(new Blob([result], { type: 'model/gltf-binary' }), `${getName()}_armature.glb`)
+    resolve()
+  }, { binary: true, onlyVisible: false })
+})

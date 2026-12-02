@@ -63,6 +63,16 @@ g().then(() => saveGlb({ pose: 'current' }))
 
 In Blender use *File > Import > glTF 2.0 (.glb/.gltf)*. With `pose: 'bind'`, select the armature and assign the "Pose" action (Dope Sheet > Action Editor) to see the on-screen pose. Smoothing/subdivision is not applied to the rigged export; add a *Subdivision Surface* modifier in Blender instead.
 
+### Armature only (T-pose)
+
+`saveArmature()` downloads only the skeleton(s) of the figure as `.glb`, in their bind pose (T/A-pose), one armature per skeleton (e.g. hero, companion animals). No mesh or weights are included; each armature has a tiny placeholder mesh so Blender imports it as a real armature (you can delete it).
+
+```js
+g().then(() => saveArmature())
+// skip helper bones the site marks as not useful
+g().then(() => saveArmature({ usefulOnly: true }))
+```
+
 ### development
 
 You can run `npm start` to run a local watching dev-server, so you test the code on real site, and reload changes. Use this code to test in developer console:
