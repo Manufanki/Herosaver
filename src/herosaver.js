@@ -32,7 +32,7 @@ window.saveObj = subdivisions => {
 const exportRig = (options = {}) => new Promise(resolve => {
   const { scene, animations } = buildRig(character, { mirroredPose: !!character.data.mirroredPose, ...options })
   if (options.armatures !== false) {
-    const extra = buildArmatures(character, { scale: options.scale, usefulOnly: options.usefulOnly, pose: 'both' })
+    const extra = buildArmatures(character, { scale: options.scale, usefulOnly: options.usefulOnly, frame: options.frame, pose: 'both' })
     for (const child of [...extra.children]) scene.add(child)
   }
   const binary = options.binary !== false
@@ -53,7 +53,7 @@ window.saveGlb = options => exportRig({ ...options, binary: true })
 window.saveGltf = options => exportRig({ ...options, binary: false })
 
 // export only the skeleton(s) as GLB: each skeleton in T-pose and in the on-screen pose
-// options: { pose: 'both' | 'bind' | 'current', scale: 1, usefulOnly: false }
+// options: { pose: 'both' | 'bind' | 'current', frame: 'character' | 'world', scale: 1, usefulOnly: false }
 window.saveArmature = (options = {}) => new Promise(resolve => {
   const scene = buildArmatures(character, options)
   new GLTFExporter().parse(scene, result => {

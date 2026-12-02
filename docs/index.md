@@ -78,6 +78,18 @@ g().then(() => saveArmature({ pose: 'current' }))  // on-screen pose only
 g().then(() => saveArmature({ usefulOnly: true }))
 ```
 
+### Rig your own STL in Blender
+
+If you have your own (e.g. purchased) posed STL of the figure, `tools/blender_rig_stl.py` binds it to the exported armature:
+
+1. Import your STL and the GLB from `saveArmature()` into Blender.
+2. Move/rotate/scale the **STL** so it sits on the `<name>_Pose` armature (leave the armatures untouched).
+3. Select the STL, open the script in the Scripting tab, set `pose_armature` / `tpose_armature` in `CONFIG`, run it.
+
+It binds the mesh with automatic weights (deform bones only), poses the rig into the T-pose from `<name>_TPose` and, optionally, applies that as the new rest pose.
+
+The on-screen pose armatures are exported relative to the character (`frame: 'character'`, default), so the site's turntable rotation is not baked in; use `saveArmature({ frame: 'world' })` for the raw world placement.
+
 ### development
 
 You can run `npm start` to run a local watching dev-server, so you test the code on real site, and reload changes. Use this code to test in developer console:

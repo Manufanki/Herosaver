@@ -21,6 +21,8 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
  * options:
  *   scale: uniform scale (default 1)
  *   usefulOnly: skip helper bones the site marks as not useful (default false)
+ *   frame: 'character' (default) - on-screen pose relative to the character (removes the site's turntable rotation/offset)
+ *          'world'               - on-screen pose in the site's world space
  *   pose: 'both' (default) - every skeleton twice: "<name>_TPose" (bind pose) and "<name>_Pose" (on-screen pose)
  *         'bind'           - only the bind pose (T/A-pose)
  *         'current'        - only the on-screen pose
@@ -31,6 +33,8 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
 export const buildArmatures = (object3d, options = {}) => {
   const scale = options.scale || 1
   const usefulOnly = !!options.usefulOnly
+  object3d.updateMatrixWorld(true)
+  const frameInverse = options.frame === 'world' ? new Matrix4() : new Matrix4().getInverse(object3d.matrixWorld)
   const variants = options.pose === 'bind' ? ['bind'] : options.pose === 'current' ? ['current'] : ['bind', 'current']
 
   const skeletons = []
@@ -66,7 +70,9 @@ export const buildArmatures = (object3d, options = {}) => {
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
       if (usefulOnly && bone.isUseful === false) return
-      const world = variant === 'bind' ? new Matrix4().getInverse(skeleton.boneInverses[i]) : bone.matrixWorld.clone()
+      const world = variant === 'bind'
+        ? new Matrix4().getInverse(skeleton.boneInverses[i])
+        : frameInverse.clone().multiply(bone.matrixWorld)
       world.decompose(p, q, s)
       rest.set(bone, new Matrix4().compose(p.multiplyScalar(scale), q, one))
     })
