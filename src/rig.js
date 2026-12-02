@@ -107,6 +107,9 @@ const findAncestorBone = object => {
  *         'current'        - mesh and rest pose are exactly what you see on screen.
  *   scale: uniform scale factor for the whole export (default 1)
  *   mirroredPose: flip triangle winding (used by the site when the pose is mirrored)
+ *   frame: 'character' (default) - on-screen placement relative to the exported object
+ *                                  (removes turntable rotation/offsets above it)
+ *          'world'               - raw world placement
  *
  * returns { scene, animations }
  */
@@ -116,6 +119,20 @@ export const buildRig = (object3d, options = {}) => {
   const mirroredPose = !!options.mirroredPose
 
   object3d.updateMatrixWorld(true)
+
+  // on-screen (current) world matrices are taken relative to this frame
+  const frameInverse = options.frame === 'world' ? new Matrix4() : new Matrix4().getInverse(object3d.matrixWorld)
+  const cw = obj => frameInverse.clone().multiply(obj.matrixWorld)
+
+  // bind pose of every bone of every skeleton in the scene (also skeletons whose weights we can't read)
+  const globalBind = new Map()
+  object3d.traverse(o => {
+    if (!o.skeleton || !o.skeleton.bones) return
+    o.skeleton.bones.forEach((bone, i) => {
+      const inv = o.skeleton.boneInverses && o.skeleton.boneInverses[i]
+      if (bone && inv && !globalBind.has(bone)) globalBind.set(bone, new Matrix4().getInverse(inv))
+    })
+  })
 
   // conjugate a world matrix with the uniform export-scale (scales translation, keeps rotation)
   const S = new Matrix4().makeScale(scale, scale, scale)
@@ -148,6 +165,9 @@ export const buildRig = (object3d, options = {}) => {
   }
 
   const sourceBones = [...bindWorld.keys()]
+  for (const bone of sourceBones) {
+    if (!bindWorld.get(bone) && globalBind.has(bone)) bindWorld.set(bone, globalBind.get(bone))
+  }
 
   // world matrix of each exported bone in the exported rest pose
   const restWorld = new Map()
@@ -155,15 +175,15 @@ export const buildRig = (object3d, options = {}) => {
     if (restWorld.has(bone)) return restWorld.get(bone)
     let m
     if (pose === 'current') {
-      m = bone.matrixWorld.clone()
+      m = cw(bone)
     } else if (bindWorld.get(bone)) {
       m = bindWorld.get(bone).clone()
     } else if (bone.parent && bone.parent.isBone) {
       // bone without inverse bind matrix: keep its current offset to the parent
-      const parentCurrentInv = new Matrix4().getInverse(bone.parent.matrixWorld)
-      m = resolveRest(bone.parent).clone().multiply(parentCurrentInv).multiply(bone.matrixWorld)
+      const parentCurrentInv = new Matrix4().getInverse(cw(bone.parent))
+      m = resolveRest(bone.parent).clone().multiply(parentCurrentInv).multiply(cw(bone))
     } else {
-      m = bone.matrixWorld.clone()
+      m = cw(bone)
     }
     restWorld.set(bone, m)
     return m
@@ -249,6 +269,11 @@ export const buildRig = (object3d, options = {}) => {
     if (skinNames.length) {
       const srcBones = mesh.skeleton.bones
       const srcInverses = mesh.skeleton.boneInverses
+      const boneCurrent = new Map()
+      const current = bone => {
+        if (!boneCurrent.has(bone)) boneCurrent.set(bone, cw(bone))
+        return boneCurrent.get(bone)
+      }
       for (let i = 0; i < count; i++) {
         morphedPosition(mesh, geometry, i, v)
         const weights = new Map()
@@ -267,7 +292,7 @@ export const buildRig = (object3d, options = {}) => {
             weights.set(j, (weights.get(j) || 0) + w)
             if (pose === 'current') {
               // same skinning as the STL export: bind space -> bone space -> current world
-              tmp.copy(v).applyMatrix4(srcInverses[si]).applyMatrix4(bone.matrixWorld).multiplyScalar(w)
+              tmp.copy(v).applyMatrix4(srcInverses[si]).applyMatrix4(current(bone)).multiplyScalar(w)
               acc.add(tmp)
             }
           }
@@ -278,11 +303,19 @@ export const buildRig = (object3d, options = {}) => {
         influences.push([...weights.entries()])
       }
     } else {
-      // unskinned mesh: bake its world transform, attach rigidly to an ancestor bone if any
-      const toRest = mesh.matrixWorld.clone()
-      if (rigidBone && pose !== 'current') {
-        // move from the bone's current placement into its rest placement
-        toRest.premultiply(new Matrix4().getInverse(rigidBone.matrixWorld)).premultiply(restWorld.get(rigidBone))
+      // unskinned mesh: bake its placement, attach rigidly to an ancestor bone if any
+      let toRest
+      if (mesh.isSkinnedMesh && mesh.skeleton) {
+        // skinned on the site, but its weights are not readable: geometry is in bind space
+        // (lines up with the bind-pose armatures), it can't follow the on-screen pose
+        toRest = new Matrix4()
+        console.warn('Herosaver: skin weights of', mesh.name, 'not readable, exported unskinned in bind pose')
+      } else {
+        toRest = cw(mesh)
+        if (rigidBone && pose !== 'current') {
+          // move from the bone's current placement into its rest placement
+          toRest.premultiply(new Matrix4().getInverse(cw(rigidBone))).premultiply(restWorld.get(rigidBone))
+        }
       }
       for (let i = 0; i < count; i++) {
         morphedPosition(mesh, geometry, i, v).applyMatrix4(toRest).multiplyScalar(scale)
@@ -340,7 +373,7 @@ export const buildRig = (object3d, options = {}) => {
   if (pose === 'bind') {
     // pose world matrix that deforms the exported mesh like the site does: current * bind^-1 * exportRest
     const poseWorld = new Map(sourceBones.map(src => [src, scaled(
-      src.matrixWorld.clone()
+      cw(src)
         .multiply(new Matrix4().getInverse(restWorld.get(src)))
         .multiply(exportRest.get(src))
     )]))
