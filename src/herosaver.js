@@ -7,6 +7,7 @@ import { saveAs } from 'file-saver'
 import { character, getName, process } from './utils'
 import { buildRig } from './rig'
 import { buildArmatures } from './armature'
+import { sanitizeExport } from './safe'
 
 // export full scene as JSON (for debugging)
 // you can use this to load it later: https://threejs.org/docs/#api/en/loaders/ObjectLoader
@@ -35,6 +36,7 @@ const exportRig = (options = {}) => new Promise(resolve => {
     const extra = buildArmatures(character, { scale: options.scale, usefulOnly: options.usefulOnly, frame: options.frame, pose: 'both' })
     for (const child of [...extra.children]) scene.add(child)
   }
+  sanitizeExport(scene, animations)
   const binary = options.binary !== false
   new GLTFExporter().parse(scene, result => {
     if (binary) {
@@ -56,6 +58,7 @@ window.saveGltf = options => exportRig({ ...options, binary: false })
 // options: { pose: 'both' | 'bind' | 'current', frame: 'character' | 'world', scale: 1, usefulOnly: false }
 window.saveArmature = (options = {}) => new Promise(resolve => {
   const scene = buildArmatures(character, options)
+  sanitizeExport(scene)
   new GLTFExporter().parse(scene, result => {
     saveAs(new Blob([result], { type: 'model/gltf-binary' }), `${getName()}_armature.glb`)
     resolve()

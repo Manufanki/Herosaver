@@ -14,6 +14,7 @@ import {
   SkinnedMesh,
   Vector3
 } from 'three'
+import { safeDecompose } from './safe'
 
 const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, '_')
 
@@ -73,7 +74,7 @@ export const buildArmatures = (object3d, options = {}) => {
       const world = variant === 'bind'
         ? new Matrix4().getInverse(skeleton.boneInverses[i])
         : frameInverse.clone().multiply(bone.matrixWorld)
-      world.decompose(p, q, s)
+      safeDecompose(world, p, q, s)
       rest.set(bone, new Matrix4().compose(p.multiplyScalar(scale), q, one))
     })
     if (!rest.size) return
@@ -105,7 +106,7 @@ export const buildArmatures = (object3d, options = {}) => {
     for (const [src, b] of newBones) {
       const parent = exportedParent(src)
       const local = parent ? new Matrix4().getInverse(rest.get(parent)).multiply(rest.get(src)) : rest.get(src).clone()
-      local.decompose(b.position, b.quaternion, b.scale)
+      safeDecompose(local, b.position, b.quaternion, b.scale)
       if (parent) newBones.get(parent).add(b)
       else group.add(b)
     }

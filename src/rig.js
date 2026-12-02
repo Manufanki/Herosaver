@@ -18,6 +18,7 @@ import {
   Vector3,
   VectorKeyframeTrack
 } from 'three'
+import { safeDecompose } from './safe'
 
 // list of [indexAttributeName, weightAttributeName] for a geometry
 const getSkinAttributeNames = geometry => {
@@ -198,7 +199,7 @@ export const buildRig = (object3d, options = {}) => {
   const s = new Vector3()
   const one = new Vector3(1, 1, 1)
   for (const bone of sourceBones) {
-    restWorld.get(bone).decompose(p, q, s)
+    safeDecompose(restWorld.get(bone), p, q, s)
     exportRest.set(bone, new Matrix4().compose(p, q, one))
   }
 
@@ -230,7 +231,7 @@ export const buildRig = (object3d, options = {}) => {
     const local = parentWorldMatrix
       ? new Matrix4().getInverse(parentWorldMatrix).multiply(worldMatrix)
       : worldMatrix.clone()
-    local.decompose(target.position, target.quaternion, target.scale)
+    safeDecompose(local, target.position, target.quaternion, target.scale)
   }
 
   for (const src of sourceBones) {
@@ -383,7 +384,7 @@ export const buildRig = (object3d, options = {}) => {
       const parentSrc = src.parent && src.parent.isBone ? src.parent : null
       const world = poseWorld.get(src)
       const local = parentSrc ? new Matrix4().getInverse(poseWorld.get(parentSrc)).multiply(world) : world
-      local.decompose(p, q, s)
+      safeDecompose(local, p, q, s)
       tracks.push(new VectorKeyframeTrack(`${b.name}.position`, [0], [p.x, p.y, p.z]))
       tracks.push(new QuaternionKeyframeTrack(`${b.name}.quaternion`, [0], [q.x, q.y, q.z, q.w]))
       tracks.push(new VectorKeyframeTrack(`${b.name}.scale`, [0], [s.x, s.y, s.z]))
