@@ -65,10 +65,13 @@ In Blender use *File > Import > glTF 2.0 (.glb/.gltf)*. With `pose: 'bind'`, sel
 
 ### Armature only (T-pose)
 
-`saveArmature()` downloads only the skeleton(s) of the figure as `.glb`, in their bind pose (T/A-pose), one armature per skeleton (e.g. hero, companion animals). No mesh or weights are included; each armature has a tiny placeholder mesh so Blender imports it as a real armature (you can delete it).
+`saveArmature()` downloads only the skeleton(s) of the figure as `.glb`, one armature per skeleton (e.g. hero, companion animals), each **twice**: `<name>_TPose` (bind pose, T/A-pose) and `<name>_Pose` (the pose you see on screen). Both use the same bone names. No mesh or weights are included; each armature has a tiny placeholder mesh so Blender imports it as a real armature (you can delete it).
 
 ```js
 g().then(() => saveArmature())
+// only one variant
+g().then(() => saveArmature({ pose: 'bind' }))     // T-pose only
+g().then(() => saveArmature({ pose: 'current' }))  // on-screen pose only
 // skip helper bones the site marks as not useful
 g().then(() => saveArmature({ usefulOnly: true }))
 ```

@@ -47,8 +47,8 @@ window.saveGlb = options => exportRig({ ...options, binary: true })
 // export rigged character as glTF (JSON, embedded buffers)
 window.saveGltf = options => exportRig({ ...options, binary: false })
 
-// export only the skeleton(s) in bind pose (T/A-pose) as GLB, one armature per skeleton
-// options: { scale: 1, usefulOnly: false }
+// export only the skeleton(s) as GLB: each skeleton in T-pose and in the on-screen pose
+// options: { pose: 'both' | 'bind' | 'current', scale: 1, usefulOnly: false }
 window.saveArmature = (options = {}) => new Promise(resolve => {
   const scene = buildArmatures(character, options)
   new GLTFExporter().parse(scene, result => {

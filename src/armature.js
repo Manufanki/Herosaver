@@ -1,4 +1,4 @@
-// Export only the skeleton(s) of a character, in their bind pose (usually T/A-pose).
+// Export only the skeleton(s) of a character, in bind pose (usually T/A-pose) and/or the on-screen pose.
 // No mesh data and no skin weights are read. Each skeleton becomes one armature.
 
 import {
@@ -21,6 +21,9 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
  * options:
  *   scale: uniform scale (default 1)
  *   usefulOnly: skip helper bones the site marks as not useful (default false)
+ *   pose: 'both' (default) - every skeleton twice: "<name>_TPose" (bind pose) and "<name>_Pose" (on-screen pose)
+ *         'bind'           - only the bind pose (T/A-pose)
+ *         'current'        - only the on-screen pose
  *
  * returns a Scene with one Group per skeleton, each holding a bone tree and a tiny
  * placeholder SkinnedMesh (glTF importers only build an armature for a skin).
@@ -28,6 +31,7 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
 export const buildArmatures = (object3d, options = {}) => {
   const scale = options.scale || 1
   const usefulOnly = !!options.usefulOnly
+  const variants = options.pose === 'bind' ? ['bind'] : options.pose === 'current' ? ['current'] : ['bind', 'current']
 
   const skeletons = []
   const skeletonNames = new Map()
@@ -43,11 +47,11 @@ export const buildArmatures = (object3d, options = {}) => {
   const scene = new Scene()
   scene.name = 'Armatures'
   const usedNames = new Set()
-  const unique = base => {
+  const unique = (base, used = usedNames) => {
     let n = base
     let c = 1
-    while (usedNames.has(n)) n = `${base}_${c++}`
-    usedNames.add(n)
+    while (used.has(n)) n = `${base}_${c++}`
+    used.add(n)
     return n
   }
 
@@ -56,26 +60,29 @@ export const buildArmatures = (object3d, options = {}) => {
   const s = new Vector3()
   const one = new Vector3(1, 1, 1)
 
-  skeletons.forEach((skeleton, si) => {
-    // bind-pose world matrix of every bone, scale removed (Blender rest bones carry no scale)
+  const addArmature = (skeleton, si, variant) => {
+    // world matrix of every bone (bind or on-screen pose), scale removed (Blender rest bones carry no scale)
     const rest = new Map()
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
       if (usefulOnly && bone.isUseful === false) return
-      const world = new Matrix4().getInverse(skeleton.boneInverses[i])
+      const world = variant === 'bind' ? new Matrix4().getInverse(skeleton.boneInverses[i]) : bone.matrixWorld.clone()
       world.decompose(p, q, s)
       rest.set(bone, new Matrix4().compose(p.multiplyScalar(scale), q, one))
     })
     if (!rest.size) return
 
     const group = new Group()
-    group.name = unique(cleanName(skeletonNames.get(skeleton), `Armature_${si}`))
+    const suffix = variants.length > 1 ? (variant === 'bind' ? '_TPose' : '_Pose') : ''
+    group.name = unique(cleanName(skeletonNames.get(skeleton), `Armature_${si}`) + suffix)
     scene.add(group)
 
+    // bone names are unique per armature, so both pose variants share the same names
+    const boneNames = new Set()
     const newBones = new Map()
     for (const src of rest.keys()) {
       const b = new Bone()
-      b.name = unique(cleanName(src.name, `bone_${newBones.size}`))
+      b.name = unique(cleanName(src.name, `bone_${newBones.size}`), boneNames)
       newBones.set(src, b)
     }
 
@@ -108,7 +115,9 @@ export const buildArmatures = (object3d, options = {}) => {
     const inverses = [...rest.values()].map(m => new Matrix4().getInverse(m))
     helper.bind(new Skeleton(bones, inverses), new Matrix4())
     group.add(helper)
-  })
+  }
+
+  skeletons.forEach((skeleton, si) => variants.forEach(variant => addArmature(skeleton, si, variant)))
 
   return scene
 }
