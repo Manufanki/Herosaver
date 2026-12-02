@@ -191,7 +191,7 @@ export const buildRig = (object3d, options = {}) => {
 
   const usedNames = new Set()
   const uniqueName = (name, fallback) => {
-    let base = (name || fallback).replace(/[[\]./:\s]/g, '_')
+    const base = (name || fallback).replace(/[[\]./:\s]/g, '_')
     let n = base
     let c = 1
     while (usedNames.has(n)) n = `${base}_${c++}`
