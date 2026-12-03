@@ -65,7 +65,7 @@ The sidebar runs the workflow step by step (every step can be undone with `Ctrl+
 | **2. Clean Meshes** | merges vertices by distance, then turns triangles into quads (adjust distance / angles in the operator panel) |
 | **3. Sort into Collections** | one collection per part: `human`, `items`, `baseplate` and one per creature (`canine`, `hawk`, ... named after their armatures); removes the helper armature and placeholders; points the `_TPose` bones along their chain (legs downwards); parents rigid parts (eyes, animal teeth, belt items) to their bone |
 | **4. Sort Bones** | puts every bone into a bone collection (Core, Ears, Teeth, Eyes, Attach, Twist, Face, Helmet, Skirt, Fat, Muscle, Curves, Thickness, Shape, Toes, Other). Each gets a checkbox: unchecked = hidden and not deforming. Nothing is deleted |
-| **5. Bind with Automatic Weights** | each `_TPose` armature gets the meshes of its collection (items go to the human, the base stays static). Ear bones only deform ear meshes, teeth bones only teeth; weight that leaks to the other side of the body is removed; held weapons and wings follow their bone rigidly |
+| **5. Bind with Automatic Weights** | each `_TPose` armature gets the meshes of its collection (items go to the human, the base stays static). Ear bones only deform ear meshes, teeth bones only teeth, wing bones only wings (not e.g. `hawkBody`); weight that leaks to the other side of the body is removed; held weapons and wings follow their bone rigidly |
 | **6. On-screen Pose** | poses the `_TPose` armatures like the `_Pose` armatures (pose mode only, keyed into `<armature>_OnScreenPose`); the rest pose stays the T-pose |
 | **Rest / Pose** | switches between T-pose and pose without changing anything |
 

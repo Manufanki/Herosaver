@@ -25,8 +25,8 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
                        weight leaking across the body (left bones on the right half) is removed,
                        items follow one bone rigidly (a held weapon: the hand's attach bone)
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
-                       (left/right matched), teeth bones only deform teeth meshes; those meshes are
-                       weighted to those bones only.
+                       (left/right matched), teeth bones only deform teeth meshes, wing bones only
+                       wing meshes (left/right matched); those meshes are weighted to those bones only.
   6. On-screen Pose  - poses every _TPose armature like its _Pose armature, in pose mode only (keyed);
                        the rest pose stays the T-pose. "Rest / Pose" switches between them
 
@@ -36,7 +36,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 7, 1),
+    'version': (1, 8, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -379,15 +379,18 @@ def organize(context, objects, title, remove_rig=True, remove_placeholders=True,
 
 EAR_BONE_RE = re.compile(r'(?:^|_)ear[LR]?_|Ear')
 TEETH_RE = re.compile(r'teeth|tooth', re.I)
-SIDE_RE = re.compile(r'[eE]ar(?:Lower|Upper)?([LR])')
+WING_RE = re.compile(r'wing', re.I)
+SIDE_RE = re.compile(r'(?:[eE]ar(?:Lower|Upper)?|[wW]ing)([LR])')
 
 
 def special_kind(name):
-    """'ear' / 'teeth' for ear and teeth bones or meshes, else None"""
+    """'ear' / 'teeth' / 'wing' for ear, teeth and wing bones or meshes, else None"""
     if TEETH_RE.search(name):
         return 'teeth'
     if EAR_BONE_RE.search(name):
         return 'ear'
+    if WING_RE.search(name):
+        return 'wing'
     return None
 
 
@@ -549,7 +552,7 @@ def make_rigid(mesh):
 
 
 def bind_armature(context, arm, meshes, rebind=False, items=()):
-    """automatic weights for one armature; ear/teeth bones only for ear/teeth meshes"""
+    """automatic weights for one armature; ear/teeth/wing bones only for ear/teeth/wing meshes"""
     report = {'bound': 0, 'special': 0, 'fallback': []}
     meshes = [m for m in meshes if m.type == 'MESH' and not (m.parent and m.parent_type == 'BONE')]
     if not rebind:
@@ -589,7 +592,7 @@ def bind_armature(context, arm, meshes, rebind=False, items=()):
                 continue
             kind = special_kind(base_name(m))
             bones = {n for n in deform if special[n] == kind} if kind else set()
-            if kind == 'ear' and side_of(base_name(m)):
+            if kind in ('ear', 'wing') and side_of(base_name(m)):
                 sided = {n for n in bones if side_of(n) == side_of(base_name(m))}
                 bones = sided or bones
             if kind == 'teeth' and jaw_of(base_name(m), False):
@@ -626,7 +629,7 @@ def bind_armature(context, arm, meshes, rebind=False, items=()):
         report['special'] = len(special_meshes)
     finally:
         for b in arm.data.bones:
-            # every exported deform bone deforms again; the vertex groups keep ear/teeth bones on their meshes
+            # every exported deform bone deforms again; the vertex groups keep ear/teeth/wing bones on their meshes
             b.use_deform = b.name in deform if b.name in original else b.use_deform
         arm.data.pose_position = pose_position
         for o in hidden:
@@ -668,7 +671,7 @@ def bind_targets(context):
 
 class HEROSAVER_OT_bind(bpy.types.Operator):
     """Parent the meshes of each creature's collection to its _TPose armature with automatic weights.
-Ear and teeth bones only deform the ear and teeth meshes"""
+Ear, teeth and wing bones only deform the ear, teeth and wing meshes"""
     bl_idname = 'herosaver.bind'
     bl_label = 'Bind with Automatic Weights'
     bl_options = {'REGISTER', 'UNDO'}
@@ -692,7 +695,7 @@ Ear and teeth bones only deform the ear and teeth meshes"""
             special += r['special']
             fallback += r['fallback']
             print(f'[herosaver] {arm.name}: {r}')
-        msg = f'Herosaver: bound {total} meshes ({special} ear/teeth) to {len(targets)} armature(s)'
+        msg = f'Herosaver: bound {total} meshes ({special} ear/teeth/wing) to {len(targets)} armature(s)'
         if fallback:
             msg += f'; nearest-bone weights for {", ".join(fallback)} (bone heat failed)'
         self.report({'WARNING'} if fallback else {'INFO'}, msg)

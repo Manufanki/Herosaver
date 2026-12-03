@@ -127,6 +127,6 @@ Muscle, Curves, Thickness, Shape, Face, Helmet, Other; the panel's checkboxes sh
 `_TPose`/`_Pose` armatures, unchecked bones don't deform; nothing is deleted),
 5. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
 the base stays static, items move rigidly with their bone, a held weapon with the hand's attach bone, wings with their wing bone,
-left-side bones lose any weight on the right half and vice versa; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row),
+left-side bones lose any weight on the right half and vice versa; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row, wing bones only the wing meshes of their side, so e.g. the hawk's body gets no weight from its wing bones),
 6. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures in pose mode only and keys it into an action `<armature>_OnScreenPose`; the rest pose stays the T-pose, "Rest / Pose" switches between them).
 The meshes are sorted by collection, so move a mesh to another collection to bind it to another armature.
