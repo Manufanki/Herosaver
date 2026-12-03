@@ -62,6 +62,9 @@ Options:
 // armatures: also add every skeleton as extra armatures "<name>_TPose" and "<name>_Pose" (default true)
 g().then(() => saveGlb({ pose: 'bind', scale: 1 }))
 g().then(() => saveGlb({ armatures: false }))
+// rig: the merged helper armature "Armature" is only added when the weights are readable (not on Heroforge);
+// saveGlb({ rig: true }) forces it. Every mesh carries extras herosaver_group (human, items, baseplate,
+// canine, hawk, ...), herosaver_skeleton and, for rigid parts, herosaver_bone
 g().then(() => saveGlb({ pose: 'current' }))
 ```
 
@@ -110,3 +113,20 @@ g().then(() => saveJson())
 g().then(() => saveStl())
 ```
 
+
+## Blender addon
+
+`tools/herosaver_blender_addon.py`: install it via Edit > Preferences > Add-ons > Install from Disk.
+File > Import > Herosaver (.glb) imports a `saveGlb()` file and sorts it into one collection per part
+(human, items, baseplate and one per creature, e.g. canine, hawk), removes the merged helper armature and the
+placeholders, and parents rigid parts (eyes, teeth, belt items) to their bone of the `_TPose` armature.
+The sidebar (N) tab "Herosaver" runs it step by step: 1. Import, 2. Clean Meshes (merge by distance, triangles to quads), 3. Sort into Collections (also points the `_TPose`
+bones along their chain, e.g. legs downwards, as Blender's glTF import leaves them sideways),
+4. Sort Bones (sorts every bone into a bone collection: Core, Ears, Teeth, Eyes, Attach, Toes, Skirt, Twist, Fat,
+Muscle, Curves, Thickness, Shape, Face, Helmet, Other; the panel's checkboxes show/hide each collection on all
+`_TPose`/`_Pose` armatures, unchecked bones don't deform; nothing is deleted),
+5. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
+the base stays static, items move rigidly with their bone, a held weapon with the hand's attach bone, wings with their wing bone,
+left-side bones lose any weight on the right half and vice versa; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row),
+6. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures in pose mode only and keys it into an action `<armature>_OnScreenPose`; the rest pose stays the T-pose, "Rest / Pose" switches between them).
+The meshes are sorted by collection, so move a mesh to another collection to bind it to another armature.
