@@ -27,7 +27,8 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes; those meshes are
                        weighted to those bones only.
-  6. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
+  6. On-screen Pose  - poses every _TPose armature like its _Pose armature, in pose mode only (keyed);
+                       the rest pose stays the T-pose. "Rest / Pose" switches between them
 
 Older GLBs without Herosaver metadata are sorted by names and vertex groups instead.
 """
@@ -35,7 +36,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 6, 0),
+    'version': (1, 7, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -1053,33 +1054,55 @@ def tpose_pairs(context):
     return [(v['TPose'], v['Pose']) for v in found.values() if 'TPose' in v and 'Pose' in v]
 
 
+def key_pose(arm, frame):
+    """store the current pose as keyframes in an action "<armature>_OnScreenPose" (the rest pose stays the T-pose)"""
+    if arm.animation_data is None:
+        arm.animation_data_create()
+    name = f'{arm.name}_OnScreenPose'
+    action = bpy.data.actions.get(name) or bpy.data.actions.new(name)
+    arm.animation_data.action = action
+    for pb in arm.pose.bones:
+        pb.rotation_mode = 'QUATERNION'
+        for path in ('location', 'rotation_quaternion', 'scale'):
+            pb.keyframe_insert(path, frame=frame, group=pb.name)
+
+
 class HEROSAVER_OT_pose(bpy.types.Operator):
-    """Pose every _TPose armature like its _Pose armature (the on-screen pose)"""
+    """Pose every _TPose armature like its _Pose armature (the on-screen pose). Only the pose changes,
+the rest pose stays the T-pose; the pose is keyed into an action <armature>_OnScreenPose"""
     bl_idname = 'herosaver.pose'
     bl_label = 'On-screen Pose'
     bl_options = {'REGISTER', 'UNDO'}
+
+    keyframe: BoolProperty(name='Insert keyframes', default=True,
+                           description='Store the pose as keyframes on the current frame')
 
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         pairs = tpose_pairs(context)
         for tpose, pose in pairs:
+            tpose.data.pose_position = 'POSE'
             pose_like(tpose, pose)
-        self.report({'INFO'}, f'Herosaver: posed {len(pairs)} armature(s)')
+            if self.keyframe:
+                key_pose(tpose, context.scene.frame_current)
+        self.report({'INFO'}, f'Herosaver: posed {len(pairs)} armature(s); rest pose unchanged (T-pose)')
         return {'FINISHED'}
 
 
 class HEROSAVER_OT_rest(bpy.types.Operator):
-    """Put every _TPose armature back into its rest pose (T-pose)"""
+    """Switch every _TPose armature between its rest position (T-pose) and its pose. Nothing is changed or lost"""
     bl_idname = 'herosaver.rest'
-    bl_label = 'T-Pose'
+    bl_label = 'Rest / Pose'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        for tpose, _ in tpose_pairs(context):
-            for pb in tpose.pose.bones:
-                pb.matrix_basis = Matrix.Identity(4)
+        arms = [t for t, _ in tpose_pairs(context)]
+        to_rest = any(a.data.pose_position == 'POSE' for a in arms)
+        for a in arms:
+            a.data.pose_position = 'REST' if to_rest else 'POSE'
         context.view_layer.update()
+        self.report({'INFO'}, f'Herosaver: {"rest position (T-pose)" if to_rest else "pose position"}')
         return {'FINISHED'}
 
 
@@ -1106,7 +1129,7 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         col.operator(HEROSAVER_OT_bind.bl_idname, text='5. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
         row.operator(HEROSAVER_OT_pose.bl_idname, text='6. On-screen Pose', icon='ARMATURE_DATA')
-        row.operator(HEROSAVER_OT_rest.bl_idname, icon='LOOP_BACK')
+        row.operator(HEROSAVER_OT_rest.bl_idname, icon='POSE_HLT')
 
 
 def menu_import(self, context):
