@@ -14,7 +14,9 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
 
 3D View > Sidebar (N) > Herosaver runs the same in four steps:
   1. Import          - plain glTF import
-  2. Sort            - collections, merged armature and placeholders removed, rigid parts on their bones
+  2. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
+                       their chain (the glTF importer leaves e.g. leg bones pointing sideways),
+                       rigid parts on their bones
   3. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes; those meshes are
@@ -27,7 +29,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 1, 0),
+    'version': (1, 2, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -141,17 +143,111 @@ def depth(bone):
     return d
 
 
+def original_rest(bone):
+    """rest matrix of a bone as imported (before reorient_bones), in armature space"""
+    flat = bone.get('herosaver_rest')
+    if flat is None:
+        return bone.matrix_local.copy()
+    return Matrix([list(flat[i * 4:i * 4 + 4]) for i in range(4)])
+
+
 def pose_like(arm, ref):
-    """pose `arm` so every bone matches the rest pose of the same-named bone of `ref`"""
+    """pose `arm` so every bone matches the rest pose of the same-named bone of `ref`
+    (bones that reorient_bones turned keep that same turn relative to the imported bone)"""
     ref_bones = ref.data.bones
     for pb in sorted(arm.pose.bones, key=lambda b: depth(b.bone)):
         rb = ref_bones.get(pb.name)
         if rb is not None:
-            pb.matrix = arm.matrix_world.inverted() @ ref.matrix_world @ rb.matrix_local
+            turn = original_rest(pb.bone).inverted() @ pb.bone.matrix_local
+            pb.matrix = arm.matrix_world.inverted() @ ref.matrix_world @ original_rest(rb) @ turn
             bpy.context.view_layer.update()
 
 
-def organize(context, objects, title, remove_rig=True, remove_placeholders=True, attach_rigid=True):
+def reorient_bones(context, arm):
+    """Point every bone of `arm` along its chain (towards its child) instead of the glTF node axis,
+    which Blender's importer keeps and which leaves e.g. leg bones pointing sideways.
+    Heads stay where they are. Bones parented objects keep their place. Runs once per armature."""
+    if arm.get('herosaver_oriented'):
+        return 0
+    from mathutils import Vector
+    eps = 1e-5
+    bones = arm.data.bones
+    original = {b.name: b.matrix_local.copy() for b in bones}
+    lengths = {b.name: b.length for b in bones}
+    heads = {b.name: b.head_local.copy() for b in bones}
+    kids = {b.name: [c.name for c in b.children] for b in bones}
+    count = {}
+
+    def descendants(n):
+        if n not in count:
+            count[n] = sum(1 + descendants(c) for c in kids[n])
+        return count[n]
+
+    def target(n, head):
+        """point the bone `n` (with this head) should aim at, or None for a leaf"""
+        points = []
+        for c in kids[n]:
+            p = heads[c] if (heads[c] - head).length > eps else target(c, head)
+            if p is not None:
+                points.append((descendants(c), p))
+        if not points:
+            return None
+        if len(points) == 1:
+            return points[0][1]
+        points.sort(key=lambda x: -x[0])
+        if points[0][0] >= 2 * max(points[1][0], 1):
+            return points[0][1]  # e.g. hips: the spine carries the rest of the body, the legs don't
+        return sum((p for _, p in points), Vector()) / len(points)
+
+    targets = {b.name: target(b.name, heads[b.name]) for b in bones}
+
+    # objects hanging on bones keep their world placement
+    children = [(o, o.parent_bone, o.matrix_world.copy()) for o in arm.children if o.parent_type == 'BONE']
+
+    hidden = arm.hide_get() or arm.hide_viewport
+    arm.hide_set(False)
+    arm.hide_viewport = False
+    for pb in arm.pose.bones:
+        pb.matrix_basis = Matrix.Identity(4)
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode='EDIT')
+    eb = arm.data.edit_bones
+    changed = 0
+    for b in sorted(eb, key=lambda b: depth(b)):
+        n = b.name
+        head = heads[n]
+        t = targets[n]
+        if t is not None and (t - head).length > eps:
+            d = t - head
+        elif b.parent is not None:
+            d = (b.parent.tail - b.parent.head).normalized() * max(lengths[n], 0.5 * b.parent.length)
+        else:
+            continue
+        b.use_connect = False
+        b.head = head
+        b.tail = head + d
+        # roll: keep the imported axis that is most perpendicular to the new direction as Z
+        axes = [original[n].col[i].to_3d().normalized() for i in range(3)]
+        dn = d.normalized()
+        b.align_roll(min(axes, key=lambda a: abs(a.dot(dn))))
+        changed += 1
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for b in arm.data.bones:
+        b['herosaver_rest'] = [x for row in original[b.name] for x in row]
+    arm['herosaver_oriented'] = True
+    context.view_layer.update()
+    for o, bone, world in children:
+        if bone in arm.data.bones:
+            o.matrix_world = world
+            parent_to_bone(o, arm, bone)
+    if hidden:
+        arm.hide_set(True)
+    return changed
+
+
+def organize(context, objects, title, remove_rig=True, remove_placeholders=True, attach_rigid=True, fix_bones=True):
     objects = [o for o in objects if o.name in bpy.data.objects]
     # bone display shapes the glTF importer creates
     shapes = {pb.custom_shape for o in objects if o.type == 'ARMATURE' for pb in o.pose.bones if pb.custom_shape}
@@ -230,6 +326,11 @@ def organize(context, objects, title, remove_rig=True, remove_placeholders=True,
         move_to(m, get_collection(groups[m], root))
     for arm in ([] if remove_rig else merged):
         move_to(arm, get_collection('rig', root))
+
+    if fix_bones:
+        for variants in arms.values():
+            if 'TPose' in variants:
+                reorient_bones(context, variants['TPose'])
 
     attached = 0
     if attach_rigid:
@@ -356,6 +457,7 @@ def bind_armature(context, arm, meshes, rebind=False):
     special = {n: special_kind(n) for n in deform}
     normal_bones = {n for n in deform if not special[n]}
 
+    reorient_bones(context, arm)
     pose_position = arm.data.pose_position
     arm.data.pose_position = 'REST'
     hidden = [o for o in meshes + [arm] if o.hide_get() or o.hide_viewport]
@@ -468,6 +570,8 @@ class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
                                       description='Delete the tiny "<name>_placeholder" meshes of the armatures')
     attach_rigid: BoolProperty(name='Attach rigid parts to bones', default=True,
                                description='Parent eyes, teeth and items to their bone of the _TPose armature')
+    fix_bones: BoolProperty(name='Fix bone orientation', default=True,
+                            description='Point the _TPose bones along their chain (legs downwards) instead of the glTF axis')
     organize: BoolProperty(name='Sort into collections', default=True,
                            description='Run "Sort into Collections" right after the import')
 
@@ -481,7 +585,7 @@ class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
             return {'FINISHED'}
         new = [o for o in bpy.data.objects if o not in before]
         title = os.path.splitext(os.path.basename(self.filepath))[0]
-        counts, attached, removed = organize(context, new, title, self.remove_rig, self.remove_placeholders, self.attach_rigid)
+        counts, attached, removed = organize(context, new, title, self.remove_rig, self.remove_placeholders, self.attach_rigid, self.fix_bones)
         self.report({'INFO'}, f'Herosaver: {sum(counts.values())} meshes in {len(counts)} collections, '
                               f'{attached} rigid parts attached, {removed} merged armature(s) removed')
         return {'FINISHED'}
@@ -496,6 +600,8 @@ class HEROSAVER_OT_organize(bpy.types.Operator):
     remove_rig: BoolProperty(name='Remove merged armature', default=True)
     remove_placeholders: BoolProperty(name='Remove placeholders', default=True)
     attach_rigid: BoolProperty(name='Attach rigid parts to bones', default=True)
+    fix_bones: BoolProperty(name='Fix bone orientation', default=True,
+                            description='Point the _TPose bones along their chain (legs downwards) instead of the glTF axis')
     title: StringProperty(name='Collection', default='', description='Name of the parent collection (default: file name)')
 
     def execute(self, context):
@@ -506,7 +612,7 @@ class HEROSAVER_OT_organize(bpy.types.Operator):
         for o in list(objs):
             objs.extend(c for c in o.children_recursive if c not in objs)
         title = self.title or context.scene.get('herosaver_title') or 'Herosaver'
-        counts, attached, removed = organize(context, objs, title, self.remove_rig, self.remove_placeholders, self.attach_rigid)
+        counts, attached, removed = organize(context, objs, title, self.remove_rig, self.remove_placeholders, self.attach_rigid, self.fix_bones)
         self.report({'INFO'}, f'Herosaver: {sum(counts.values())} meshes in {len(counts)} collections, '
                               f'{attached} rigid parts attached, {removed} merged armature(s) removed')
         return {'FINISHED'}
