@@ -18,8 +18,11 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   3. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
                        their chain (the glTF importer leaves e.g. leg bones pointing sideways),
                        rigid parts on their bones
-  4. Remove Bones    - deletes bones by name from the _TPose and _Pose armatures (default: skirt 'skrt')
-  5. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
+  4. Simplify        - reduces the human _TPose/_Pose armatures to one standard humanoid bone set
+                       (herosaver.remove_bones deletes bones by name from all armatures instead)
+  5. Bind            - every _TPose armature gets the meshes of its collection with automatic weights;
+                       weight leaking across the body (left bones on the right half) is removed,
+                       items follow one bone rigidly (a held weapon: the hand's attach bone)
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes; those meshes are
                        weighted to those bones only.
@@ -31,7 +34,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 4, 0),
+    'version': (1, 5, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -165,16 +168,16 @@ def pose_like(arm, ref):
             bpy.context.view_layer.update()
 
 
-def reorient_bones(context, arm):
+def reorient_bones(context, arm, force=False):
     """Point every bone of `arm` along its chain (towards its child) instead of the glTF node axis,
     which Blender's importer keeps and which leaves e.g. leg bones pointing sideways.
     Heads stay where they are. Bones parented objects keep their place. Runs once per armature."""
-    if arm.get('herosaver_oriented'):
+    if arm.get('herosaver_oriented') and not force:
         return 0
     from mathutils import Vector
     eps = 1e-5
     bones = arm.data.bones
-    original = {b.name: b.matrix_local.copy() for b in bones}
+    original = {b.name: original_rest(b) for b in bones}  # as imported, also on a second run
     lengths = {b.name: b.length for b in bones}
     heads = {b.name: b.head_local.copy() for b in bones}
     kids = {b.name: [c.name for c in b.children] for b in bones}
@@ -185,11 +188,13 @@ def reorient_bones(context, arm):
             count[n] = sum(1 + descendants(c) for c in kids[n])
         return count[n]
 
-    def target(n, head):
+    def target(n, head, parent_dir):
         """point the bone `n` (with this head) should aim at, or None for a leaf"""
         points = []
         for c in kids[n]:
-            p = heads[c] if (heads[c] - head).length > eps else target(c, head)
+            if NO_DIRECTION.search(c):
+                continue  # attach points, belt snaps, eyes and teeth sit anywhere, they don't define a direction
+            p = heads[c] if (heads[c] - head).length > eps else target(c, head, parent_dir)
             if p is not None:
                 points.append((descendants(c), p))
         if not points:
@@ -198,10 +203,23 @@ def reorient_bones(context, arm):
             return points[0][1]
         points.sort(key=lambda x: -x[0])
         if points[0][0] >= 2 * max(points[1][0], 1):
-            return points[0][1]  # e.g. hips: the spine carries the rest of the body, the legs don't
+            return points[0][1]  # e.g. COG: the spine carries the rest of the body, the hips don't
+        if parent_dir is not None:
+            # the child that continues the chain (hand -> middle finger, head -> top of the head)
+            best = max(points, key=lambda x: (x[1] - head).normalized().dot(parent_dir))
+            if (best[1] - head).normalized().dot(parent_dir) > 0.7:
+                return best[1]
         return sum((p for _, p in points), Vector()) / len(points)
 
-    targets = {b.name: target(b.name, heads[b.name]) for b in bones}
+    targets, dirs = {}, {}
+    for b in sorted(bones, key=depth):
+        pd = dirs.get(b.parent.name) if b.parent else None
+        t = target(b.name, heads[b.name], pd)
+        targets[b.name] = t
+        if t is not None and (t - heads[b.name]).length > eps:
+            dirs[b.name] = (t - heads[b.name]).normalized()
+        else:
+            dirs[b.name] = pd
 
     # objects hanging on bones keep their world placement
     children = [(o, o.parent_bone, o.matrix_world.copy()) for o in arm.children if o.parent_type == 'BONE']
@@ -223,6 +241,9 @@ def reorient_bones(context, arm):
         t = targets[n]
         if t is not None and (t - head).length > eps:
             d = t - head
+        elif JAW_RE.search(n) and b.parent is not None:
+            # no child to aim at: the jaw points forward and down (Heroforge figures face -Y)
+            d = Vector((0, -1, -1)).normalized() * max(0.5 * b.parent.length, lengths[n])
         elif b.parent is not None:
             d = (b.parent.tail - b.parent.head).normalized() * max(lengths[n], 0.5 * b.parent.length)
         else:
@@ -436,7 +457,75 @@ def nearest_bone_weights(mesh, arm, deform_bones):
         groups[best].add([v.index], 1.0, 'REPLACE')
 
 
-def bind_armature(context, arm, meshes, rebind=False):
+def bone_side(name):
+    """'L' / 'R' for limb bones (legL_, armR_, fingerL_, earR_ ...), else None"""
+    m = SIDE_BONE_RE.search(name)
+    return m.group(1) if m else None
+
+
+def fix_sides(mesh, arm, margin_ratio=0.02):
+    """Bone heat sometimes leaks weight across the body (left leg bones on the right leg). Remove the weights
+    of left bones from vertices clearly on the right half and vice versa, then normalize. Returns vertices fixed."""
+    sides = {g.index: bone_side(g.name) for g in mesh.vertex_groups}
+    if not any(sides.values()):
+        return 0
+    heads = [b.head_local for b in arm.data.bones]
+    height = (max(h.z for h in heads) - min(h.z for h in heads)) or 1.0
+    margin = margin_ratio * height
+    to_arm = arm.matrix_world.inverted() @ mesh.matrix_world
+    groups = mesh.vertex_groups
+    fixed = 0
+    for v in mesh.data.vertices:
+        x = (to_arm @ v.co).x
+        if abs(x) < margin:
+            continue
+        wrong = 'R' if x > 0 else 'L'  # Heroforge figures: left side at +X
+        ws = [(g.group, g.weight) for g in v.groups if g.weight > 0]
+        bad = [gi for gi, w in ws if sides.get(gi) == wrong]
+        if not bad:
+            continue
+        keep = [(gi, w) for gi, w in ws if sides.get(gi) != wrong]
+        total = sum(w for _, w in keep)
+        if total <= 0:
+            continue  # nothing else holds the vertex: leave it
+        for gi in bad:
+            groups[gi].remove([v.index])
+        for gi, w in keep:
+            groups[gi].add([v.index], w / total, 'REPLACE')
+        fixed += 1
+    return fixed
+
+
+HELD_RE = re.compile(r'^item([LR])$', re.I)
+
+
+def held_by(mesh, arm):
+    """attach bone of a hand-held item (itemR -> main_handR_attach_...), if the armature has one"""
+    m = HELD_RE.search(base_name(mesh))
+    if not m:
+        return None
+    side = m.group(1).upper()
+    return next((b.name for b in arm.data.bones if re.search(rf'hand{side}_attach', b.name)), None)
+
+
+def make_rigid(mesh):
+    """put every vertex fully on the vertex group with the largest total weight; returns that group's name"""
+    totals = {}
+    for v in mesh.data.vertices:
+        for g in v.groups:
+            totals[g.group] = totals.get(g.group, 0.0) + g.weight
+    if not totals:
+        return None
+    best = max(totals, key=totals.get)
+    name = mesh.vertex_groups[best].name
+    for g in list(mesh.vertex_groups):
+        if g.name != name:
+            mesh.vertex_groups.remove(g)
+    mesh.vertex_groups[name].add(list(range(len(mesh.data.vertices))), 1.0, 'REPLACE')
+    return name
+
+
+def bind_armature(context, arm, meshes, rebind=False, items=()):
     """automatic weights for one armature; ear/teeth bones only for ear/teeth meshes"""
     report = {'bound': 0, 'special': 0, 'fallback': []}
     meshes = [m for m in meshes if m.type == 'MESH' and not (m.parent and m.parent_type == 'BONE')]
@@ -456,8 +545,9 @@ def bind_armature(context, arm, meshes, rebind=False):
 
     original = {b.name: b.use_deform for b in arm.data.bones}
     deform = {b.name for b in arm.data.bones if base_deform(b)}
+    rigid_only = {n for n in deform if NO_WEIGHTS.search(n)}
     special = {n: special_kind(n) for n in deform}
-    normal_bones = {n for n in deform if not special[n]}
+    normal_bones = {n for n in deform if not special[n] and n not in rigid_only}
 
     reorient_bones(context, arm)
     pose_position = arm.data.pose_position
@@ -467,8 +557,12 @@ def bind_armature(context, arm, meshes, rebind=False):
         o.hide_set(False)
         o.hide_viewport = False
     try:
-        normal_meshes, special_meshes = [], []
+        normal_meshes, special_meshes, held = [], [], []
         for m in meshes:
+            hand = held_by(m, arm)
+            if hand:
+                held.append((m, hand))
+                continue
             kind = special_kind(base_name(m))
             bones = {n for n in deform if special[n] == kind} if kind else set()
             if kind == 'ear' and side_of(base_name(m)):
@@ -488,7 +582,23 @@ def bind_armature(context, arm, meshes, rebind=False):
             for m in failed:
                 nearest_bone_weights(m, arm, bones)
                 report['fallback'].append(m.name)
-        report['bound'] = len(normal_meshes)
+        report['side_fixed'] = sum(fix_sides(m, arm) for m in normal_meshes)
+        # held / carried items move rigidly with the bone that carries most of their weight
+        for m in normal_meshes:
+            if m in items and make_rigid(m):
+                report.setdefault('rigid_items', []).append(m.name)
+        for m, hand in held:
+            # held weapons live in the attach bone's space (it sits at the origin in bind pose)
+            bpy.ops.object.select_all(action='DESELECT')
+            m.select_set(True)
+            arm.select_set(True)
+            context.view_layer.objects.active = arm
+            bpy.ops.object.parent_set(type='ARMATURE_NAME')
+            for g in list(m.vertex_groups):
+                m.vertex_groups.remove(g)
+            m.vertex_groups.new(name=hand).add(list(range(len(m.data.vertices))), 1.0, 'REPLACE')
+            report.setdefault('held', []).append(f'{m.name}->{hand}')
+        report['bound'] = len(normal_meshes) + len(held)
         report['special'] = len(special_meshes)
     finally:
         for b in arm.data.bones:
@@ -500,8 +610,12 @@ def bind_armature(context, arm, meshes, rebind=False):
     return report
 
 
+item_meshes = set()
+
+
 def bind_targets(context):
     """[(tpose armature, meshes)]: the meshes of the armature's collection; 'items' go to the human"""
+    item_meshes.clear()
     result = []
     human = None
     for o in context.scene.objects:
@@ -524,6 +638,7 @@ def bind_targets(context):
             for arm, meshes in result:
                 if arm == human[0]:
                     meshes.extend(m for m in items.objects if m.type == 'MESH')
+                    item_meshes.update(m for m in items.objects if m.type == 'MESH')
     return result
 
 
@@ -534,6 +649,8 @@ Ear and teeth bones only deform the ear and teeth meshes"""
     bl_label = 'Bind with Automatic Weights'
     bl_options = {'REGISTER', 'UNDO'}
 
+    rigid_items: BoolProperty(name='Rigid items', default=True,
+                              description='Items (weapons, back and belt items) follow only the one bone that carries them')
     rebind: BoolProperty(name='Rebind', default=False,
                          description='Also rebind meshes that already have an armature (their weights are replaced)')
 
@@ -546,7 +663,7 @@ Ear and teeth bones only deform the ear and teeth meshes"""
             return {'CANCELLED'}
         total, special, fallback = 0, 0, []
         for arm, meshes in targets:
-            r = bind_armature(context, arm, meshes, self.rebind)
+            r = bind_armature(context, arm, meshes, self.rebind, item_meshes if self.rigid_items else ())
             total += r['bound'] + r['special']
             special += r['special']
             fallback += r['fallback']
@@ -621,8 +738,11 @@ class HEROSAVER_OT_clean(bpy.types.Operator):
 def remove_bones(context, arm, pattern):
     """delete the bones of `arm` whose name matches `pattern`; their children move up to the next kept
     ancestor, objects hanging on a deleted bone keep their place on that ancestor. Returns the count."""
-    rx = re.compile(pattern, re.I)
-    doomed = {b.name for b in arm.data.bones if rx.search(b.name)}
+    if isinstance(pattern, str):
+        rx = re.compile(pattern, re.I)
+        doomed = {b.name for b in arm.data.bones if rx.search(b.name)}
+    else:
+        doomed = {b.name for b in arm.data.bones if pattern(b.name)}
     if not doomed:
         return 0
 
@@ -671,6 +791,8 @@ def remove_bones(context, arm, pattern):
                 o.vertex_groups.remove(g)
     if hidden:
         arm.hide_set(True)
+    if arm.get('herosaver_oriented'):
+        reorient_bones(context, arm, force=True)
     return len(doomed)
 
 
@@ -700,6 +822,56 @@ class HEROSAVER_OT_remove_bones(bpy.types.Operator):
                 total += n
                 arms += bool(n)
         self.report({'INFO'}, f'Herosaver: removed {total} bones from {arms} armature(s)')
+        return {'FINISHED'}
+
+
+# one standard humanoid set out of Heroforge's ~350 human bones: root, pelvis, 3 spine, neck, head, jaw,
+# clavicle / upper arm / forearm / hand, 5 fingers x 2, thigh / shin / foot / toe, plus what rigid parts and
+# the ear/teeth step need (eyes, hand attach, belt snaps, ears, teeth, head top as the head's end). Everything else (body-shape helpers
+# like curves/fat/muscle/height/thickness, twist, skirt, helmet, face and eyelid bones) is removed; the
+# meshes then get their weights from the remaining bones.
+STANDARD_HUMAN = (
+    r'^main_(COG|hips|spine_0[123]|neck_01_height|head_01|jaw_01|clav[LR]_01|arm[LR]_0[12]|hand[LR]_01'
+    r'|head_02|finger[LR]_0[1-5]_0[12]|leg[LR]_01|knee[LR]_01|ankle[LR]_01_height|toe[LR]_01_height'
+    r'|eye[LR]_rotate|hand[LR]_attach|side[LR]_snap)_\d+_bind_jnt$'
+    r'|(?:^|_)ear[LR]?_|Ear|teeth|tail|wing'
+)
+# kept for rigid parts only, they get no automatic weights
+NO_WEIGHTS = re.compile(r'eye[LR]_rotate|_attach_|_snap_|main_head_02_', re.I)
+SIDE_BONE_RE = re.compile(r'[a-z]([LR])_')
+JAW_RE = re.compile(r'(?:^|_)jaw_', re.I)
+# children that don't tell which way their parent bone points
+NO_DIRECTION = re.compile(r'eye[LR]_rotate|_attach_|_snap_|teeth', re.I)
+
+
+class HEROSAVER_OT_simplify(bpy.types.Operator):
+    """Reduce the human _TPose and _Pose armatures to one standard humanoid bone set"""
+    bl_idname = 'herosaver.simplify'
+    bl_label = 'Simplify Human Rig'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    keep: StringProperty(name='Keep', default=STANDARD_HUMAN,
+                         description='Regular expression of the bone names to keep (case-sensitive)')
+    armature: StringProperty(name='Armature', default=HUMAN,
+                             description='Creature whose armatures are simplified ("<name>_TPose" / "<name>_Pose")')
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        try:
+            rx = re.compile(self.keep)
+        except re.error as e:
+            self.report({'ERROR'}, f'Invalid pattern: {e}')
+            return {'CANCELLED'}
+        arms = [o for o in context.scene.objects if (armature_info(o) or ('', ''))[0] == self.armature]
+        if not arms:
+            self.report({'ERROR'}, f'No "{self.armature}_TPose" / "{self.armature}_Pose" armature found')
+            return {'CANCELLED'}
+        removed = 0
+        for arm in arms:
+            removed += remove_bones(context, arm, lambda n: not rx.search(n))
+        left = len(arms[0].data.bones)
+        self.report({'INFO'}, f'Herosaver: removed {removed} bones, {left} left per armature')
         return {'FINISHED'}
 
 
@@ -821,7 +993,7 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         op.clean = False
         col.operator(HEROSAVER_OT_clean.bl_idname, text='2. Clean Meshes', icon='MOD_REMESH')
         col.operator(HEROSAVER_OT_organize.bl_idname, text='3. Sort into Collections', icon='OUTLINER_COLLECTION')
-        col.operator(HEROSAVER_OT_remove_bones.bl_idname, text='4. Remove Skirt Bones', icon='BONE_DATA')
+        col.operator(HEROSAVER_OT_simplify.bl_idname, text='4. Simplify Human Rig', icon='BONE_DATA')
         col.operator(HEROSAVER_OT_bind.bl_idname, text='5. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
         row.operator(HEROSAVER_OT_pose.bl_idname, text='6. On-screen Pose', icon='ARMATURE_DATA')
@@ -832,7 +1004,7 @@ def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HEROSAVER_OT_simplify, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
 
 
 def register():
