@@ -21,7 +21,11 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
 /**
  * options:
  *   scale: uniform scale (default 1)
- *   usefulOnly: skip helper bones the site marks as not useful (default false)
+ *   bones: 'deform' (default) - only bones that move geometry: bones referenced by the visible skinned
+ *                               meshes (index with non-zero weight) plus bones rigid parts hang on
+ *          'useful'           - skip helper bones the site marks as not useful
+ *          'all'              - every bone
+ *   (usefulOnly: true is an alias for bones: 'useful')
  *   frame: 'character' (default) - on-screen pose relative to the character (removes the site's turntable rotation/offset)
  *          'world'               - on-screen pose in the site's world space
  *   pose: 'both' (default) - every skeleton twice: "<name>_TPose" (bind pose) and "<name>_Pose" (on-screen pose)
@@ -33,7 +37,7 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
  */
 export const buildArmatures = (object3d, options = {}) => {
   const scale = options.scale || 1
-  const usefulOnly = !!options.usefulOnly
+  const boneMode = options.bones || (options.usefulOnly ? 'useful' : 'deform')
   object3d.updateMatrixWorld(true)
   const frameInverse = options.frame === 'world' ? new Matrix4() : new Matrix4().getInverse(object3d.matrixWorld)
   const variants = options.pose === 'bind' ? ['bind'] : options.pose === 'current' ? ['current'] : ['bind', 'current']
@@ -46,6 +50,40 @@ export const buildArmatures = (object3d, options = {}) => {
       // name after the container the site puts skinned meshes in ("Skeleton human", ...)
       const holder = o.skeleton.obj || o.parent
       skeletonNames.set(o.skeleton, holder && holder.name ? holder.name.replace(/^Skeleton\s*/i, '') : '')
+    }
+  })
+
+  // bones that actually move geometry, per skeleton
+  const deformBones = new Map(skeletons.map(sk => [sk, new Set()]))
+  const markIndices = (sk, indexArray, weightArray, pairs) => {
+    const set = deformBones.get(sk)
+    for (let i = 0; i < indexArray.length; i += pairs ? 2 : 1) {
+      const w = pairs ? indexArray[i + 1] : weightArray[i]
+      const bone = sk.bones[indexArray[i]]
+      if (w !== 0 && bone) set.add(bone)
+    }
+  }
+  object3d.traverseVisible(o => {
+    if (!o.isMesh) return
+    const g = o.geometry
+    if (o.skeleton && deformBones.has(o.skeleton) && g && g.attributes) {
+      if (Array.isArray(g.skinNames) && g.skinNames.length) {
+        // (index, weight) pairs packed in vec4s; only "is the weight non-zero" is used
+        for (const n of g.skinNames) if (g.attributes[n]) markIndices(o.skeleton, g.attributes[n].array, null, true)
+      } else if (Array.isArray(g.skinIndexNames)) {
+        g.skinIndexNames.forEach((n, k) => {
+          const ia = g.attributes[n]
+          const wa = g.attributes[g.skinWeightNames[k]]
+          if (ia && wa) markIndices(o.skeleton, ia.array, wa.array, false)
+        })
+      } else if (g.attributes.skinIndex && g.attributes.skinWeight) {
+        markIndices(o.skeleton, g.attributes.skinIndex.array, g.attributes.skinWeight.array, false)
+      }
+    } else if (!o.isSkinnedMesh) {
+      // rigid part: the bone it hangs on deforms it
+      let b = o.parent
+      while (b && !b.isBone) b = b.parent
+      if (b) for (const [sk, set] of deformBones) if (sk.bones.includes(b)) set.add(b)
     }
   })
 
@@ -70,7 +108,8 @@ export const buildArmatures = (object3d, options = {}) => {
     const rest = new Map()
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
-      if (usefulOnly && bone.isUseful === false) return
+      if (boneMode === 'useful' && bone.isUseful === false) return
+      if (boneMode === 'deform' && !deformBones.get(skeleton).has(bone)) return
       const world = variant === 'bind'
         ? new Matrix4().getInverse(skeleton.boneInverses[i])
         : frameInverse.clone().multiply(bone.matrixWorld)

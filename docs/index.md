@@ -76,8 +76,8 @@ g().then(() => saveArmature())
 // only one variant
 g().then(() => saveArmature({ pose: 'bind' }))     // T-pose only
 g().then(() => saveArmature({ pose: 'current' }))  // on-screen pose only
-// skip helper bones the site marks as not useful
-g().then(() => saveArmature({ usefulOnly: true }))
+// bones: 'deform' (default, only bones that move geometry), 'useful' or 'all'
+g().then(() => saveArmature({ bones: 'all' }))
 ```
 
 ### Rig your own STL in Blender

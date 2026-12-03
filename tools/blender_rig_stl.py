@@ -35,9 +35,10 @@ CONFIG = {
     'pose_armature': 'human_Pose',
     'tpose_armature': 'human_TPose',
     # bones used for automatic weights: regex on the bone name (others get use_deform = False)
-    'deform_bones': r'_bind_jnt$',
-    # bones to skip even if they match (helpers that sit on top of real joints)
-    'skip_bones': r'(offset|placement|snap|attach|twist_trans|curves|height)',
+    # (Herosaver exports only deform bones by default, so all of them are used)
+    'deform_bones': r'.*',
+    # bones to skip even if they match
+    'skip_bones': r'',
     # merge duplicate STL vertices first (STL stores every triangle separately)
     'merge_distance': 0.0001,
     # after binding: pose the rig into the T-pose
