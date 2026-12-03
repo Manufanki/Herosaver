@@ -122,11 +122,11 @@ File > Import > Herosaver (.glb) imports a `saveGlb()` file and sorts it into on
 placeholders, and parents rigid parts (eyes, teeth, belt items) to their bone of the `_TPose` armature.
 The sidebar (N) tab "Herosaver" runs it step by step: 1. Import, 2. Clean Meshes (merge by distance, triangles to quads), 3. Sort into Collections (also points the `_TPose`
 bones along their chain, e.g. legs downwards, as Blender's glTF import leaves them sideways),
-4. Simplify Human Rig (reduces the human `_TPose`/`_Pose` armatures from ~350 to 76 bones: root, pelvis,
-3 spine, neck, head, jaw, clavicle/upper arm/forearm/hand, 2 bones per finger, thigh/shin/foot/toe, plus eyes,
-ears, teeth and the attach bones for items; all body-shape, twist, skirt, helmet and face helpers are removed),
+4. Sort Bones (sorts every bone into a bone collection: Core, Ears, Teeth, Eyes, Attach, Toes, Skirt, Twist, Fat,
+Muscle, Curves, Thickness, Shape, Face, Helmet, Other; the panel's checkboxes show/hide each collection on all
+`_TPose`/`_Pose` armatures, unchecked bones don't deform; nothing is deleted),
 5. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
-the base stays static, items move rigidly with their bone, a held weapon with the hand's attach bone,
+the base stays static, items move rigidly with their bone, a held weapon with the hand's attach bone, wings with their wing bone,
 left-side bones lose any weight on the right half and vice versa; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row),
 6. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures; T-Pose resets them).
 The meshes are sorted by collection, so move a mesh to another collection to bind it to another armature.

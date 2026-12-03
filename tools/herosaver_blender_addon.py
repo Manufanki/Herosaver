@@ -18,8 +18,9 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   3. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
                        their chain (the glTF importer leaves e.g. leg bones pointing sideways),
                        rigid parts on their bones
-  4. Simplify        - reduces the human _TPose/_Pose armatures to one standard humanoid bone set
-                       (herosaver.remove_bones deletes bones by name from all armatures instead)
+  4. Sort Bones      - sorts the bones into bone collections (Core, Ears, Teeth, Skirt, Fat, Muscle, Curves,
+                       Shape, Twist, Face, Helmet, ...); the panel's checkboxes show/hide them, unchecked ones
+                       don't deform (nothing is deleted; herosaver.remove_bones still deletes by name)
   5. Bind            - every _TPose armature gets the meshes of its collection with automatic weights;
                        weight leaking across the body (left bones on the right half) is removed,
                        items follow one bone rigidly (a held weapon: the hand's attach bone)
@@ -34,7 +35,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 5, 0),
+    'version': (1, 6, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -469,17 +470,28 @@ def fix_sides(mesh, arm, margin_ratio=0.02):
     sides = {g.index: bone_side(g.name) for g in mesh.vertex_groups}
     if not any(sides.values()):
         return 0
+    # which armature axis separates left from right (humans: +X is left; the animals may lie differently)
+    from mathutils import Vector
+    lefts = [b.head_local for b in arm.data.bones if bone_side(b.name) == 'L']
+    rights = [b.head_local for b in arm.data.bones if bone_side(b.name) == 'R']
+    if not lefts or not rights:
+        return 0
+    delta = sum(lefts, Vector()) / len(lefts) - sum(rights, Vector()) / len(rights)
+    axis = max(range(3), key=lambda i: abs(delta[i]))
     heads = [b.head_local for b in arm.data.bones]
-    height = (max(h.z for h in heads) - min(h.z for h in heads)) or 1.0
-    margin = margin_ratio * height
+    size = max((max(h[i] for h in heads) - min(h[i] for h in heads)) for i in range(3)) or 1.0
+    if abs(delta[axis]) < 0.05 * size:
+        return 0  # left and right bones don't separate clearly
+    sign = 1 if delta[axis] > 0 else -1
+    margin = margin_ratio * size
     to_arm = arm.matrix_world.inverted() @ mesh.matrix_world
     groups = mesh.vertex_groups
     fixed = 0
     for v in mesh.data.vertices:
-        x = (to_arm @ v.co).x
+        x = (to_arm @ v.co)[axis] * sign
         if abs(x) < margin:
             continue
-        wrong = 'R' if x > 0 else 'L'  # Heroforge figures: left side at +X
+        wrong = 'R' if x > 0 else 'L'
         ws = [(g.group, g.weight) for g in v.groups if g.weight > 0]
         bad = [gi for gi, w in ws if sides.get(gi) == wrong]
         if not bad:
@@ -500,12 +512,22 @@ HELD_RE = re.compile(r'^item([LR])$', re.I)
 
 
 def held_by(mesh, arm):
-    """attach bone of a hand-held item (itemR -> main_handR_attach_...), if the armature has one"""
-    m = HELD_RE.search(base_name(mesh))
-    if not m:
-        return None
-    side = m.group(1).upper()
-    return next((b.name for b in arm.data.bones if re.search(rf'hand{side}_attach', b.name)), None)
+    """Bone a part hangs on rigidly. Heroforge keeps some parts in the space of a bone that sits at the origin
+    in bind pose (so the mesh sits at the origin too): a held item on the hand's attach bone
+    (itemR -> main_handR_attach_...), wings on their wing bone (hawkWingL -> wingL_offset_...)."""
+    name = base_name(mesh)
+    m = HELD_RE.search(name)
+    if m:
+        side = m.group(1).upper()
+        return next((b.name for b in arm.data.bones if re.search(rf'hand{side}_attach', b.name)), None)
+    low = name.lower()
+    for b in arm.data.bones:
+        if b.head_local.length > 1e-3 or b.children or TEETH_RE.search(b.name):
+            continue  # a bone chain (ears, tail) bends: those parts get automatic weights instead
+        stem = b.name.split('_')[0].lower()  # wingL_offset_5002 -> wingl
+        if len(stem) > 3 and low.endswith(stem):
+            return b.name
+    return None
 
 
 def make_rigid(mesh):
@@ -544,7 +566,8 @@ def bind_armature(context, arm, meshes, rebind=False, items=()):
         return report
 
     original = {b.name: b.use_deform for b in arm.data.bones}
-    deform = {b.name for b in arm.data.bones if base_deform(b)}
+    # sorted into bone collections: the checkboxes decide; otherwise Herosaver's export flag
+    deform = {b.name for b in arm.data.bones if (b.use_deform if len(b.collections) else base_deform(b))}
     rigid_only = {n for n in deform if NO_WEIGHTS.search(n)}
     special = {n: special_kind(n) for n in deform}
     normal_bones = {n for n in deform if not special[n] and n not in rigid_only}
@@ -825,17 +848,6 @@ class HEROSAVER_OT_remove_bones(bpy.types.Operator):
         return {'FINISHED'}
 
 
-# one standard humanoid set out of Heroforge's ~350 human bones: root, pelvis, 3 spine, neck, head, jaw,
-# clavicle / upper arm / forearm / hand, 5 fingers x 2, thigh / shin / foot / toe, plus what rigid parts and
-# the ear/teeth step need (eyes, hand attach, belt snaps, ears, teeth, head top as the head's end). Everything else (body-shape helpers
-# like curves/fat/muscle/height/thickness, twist, skirt, helmet, face and eyelid bones) is removed; the
-# meshes then get their weights from the remaining bones.
-STANDARD_HUMAN = (
-    r'^main_(COG|hips|spine_0[123]|neck_01_height|head_01|jaw_01|clav[LR]_01|arm[LR]_0[12]|hand[LR]_01'
-    r'|head_02|finger[LR]_0[1-5]_0[12]|leg[LR]_01|knee[LR]_01|ankle[LR]_01_height|toe[LR]_01_height'
-    r'|eye[LR]_rotate|hand[LR]_attach|side[LR]_snap)_\d+_bind_jnt$'
-    r'|(?:^|_)ear[LR]?_|Ear|teeth|tail|wing'
-)
 # kept for rigid parts only, they get no automatic weights
 NO_WEIGHTS = re.compile(r'eye[LR]_rotate|_attach_|_snap_|main_head_02_', re.I)
 SIDE_BONE_RE = re.compile(r'[a-z]([LR])_')
@@ -844,34 +856,125 @@ JAW_RE = re.compile(r'(?:^|_)jaw_', re.I)
 NO_DIRECTION = re.compile(r'eye[LR]_rotate|_attach_|_snap_|teeth', re.I)
 
 
-class HEROSAVER_OT_simplify(bpy.types.Operator):
-    """Reduce the human _TPose and _Pose armatures to one standard humanoid bone set"""
-    bl_idname = 'herosaver.simplify'
-    bl_label = 'Simplify Human Rig'
-    bl_options = {'REGISTER', 'UNDO'}
 
-    keep: StringProperty(name='Keep', default=STANDARD_HUMAN,
-                         description='Regular expression of the bone names to keep (case-sensitive)')
-    armature: StringProperty(name='Armature', default=HUMAN,
-                             description='Creature whose armatures are simplified ("<name>_TPose" / "<name>_Pose")')
+# Bone categories (bone collections). First match wins. Unchecked categories are hidden and don't deform.
+CORE_HUMAN = re.compile(
+    r'^main_(COG|hips|spine_0[123]|neck_0[123]|neck_01_height|head_0[12]|jaw_01|clav[LR]_0[12]|arm[LR]_0[123]'
+    r'|hand[LR]_01|finger[LR]_0[1-5]_0[12]|leg[LR]_offset|leg[LR]_0[12]|knee[LR]_0[12]|ankle[LR]_01_height'
+    r'|toe[LR]_01_height)_\d+_bind_jnt$')
+BONE_CATEGORIES = [
+    # (name, pattern, checked by default)
+    ('Ears', r'(?:^|_)ear[LR]?_|Ear', True),
+    ('Teeth', r'(?i)teeth|tooth', True),
+    ('Eyes', r'eye[LR]_(rotate|placement)', True),
+    ('Attach', r'(?i)attach|snap|transform|rider|kitbash', True),
+    ('Core', CORE_HUMAN.pattern, True),
+    ('Toes', r'Toe[LR]_', False),
+    ('Skirt', r'(?i)skrt|skirt', False),
+    ('Twist', r'(?i)twist', False),
+    ('Fat', r'(?i)fat|belly|gut|waist', False),
+    ('Muscle', r'(?i)muscle|muscularity|bicep|deltoid', False),
+    ('Curves', r'(?i)curves|butt|booty|cup', False),
+    ('Thickness', r'(?i)thickness', False),
+    ('Shape', r'(?i)height|length|offset|posture|scale|build|slider|holding|hold|_bot_', False),
+    ('Face', r'(?i)eyeRig|faceBot|lid|jaw[LR]|brow|cheek|lip|mouth|nose', False),
+    ('Helmet', r'(?i)helm', False),
+]
+CATEGORY_RE = [(n, re.compile(p), d) for n, p, d in BONE_CATEGORIES]
+CATEGORY_DEFAULT = {n: d for n, _, d in BONE_CATEGORIES}
+
+
+# body-shape helper categories only make sense for the human rig; on animals e.g. "wingL_offset" is the wing
+HUMAN_ONLY = {'Toes', 'Twist', 'Fat', 'Muscle', 'Curves', 'Thickness', 'Shape'}
+
+
+def bone_category(name, human=True):
+    for cat, rx, _ in CATEGORY_RE:
+        if not human and cat in HUMAN_ONLY:
+            continue
+        if rx.search(name):
+            return cat
+    # human helper bones nobody named above; the animals' own bones are their core
+    return 'Other' if human and name.startswith('main_') else 'Core'
+
+
+def herosaver_armatures(context):
+    return [o for o in context.scene.objects if armature_info(o)]
+
+
+def category_enabled(context, cat):
+    item = context.scene.herosaver_categories.get(cat)
+    return item.enabled if item else CATEGORY_DEFAULT.get(cat, False)
+
+
+def apply_category(context, cat, enabled):
+    """show/hide one bone collection on every Herosaver armature; hidden bones don't deform"""
+    for arm in herosaver_armatures(context):
+        coll = arm.data.collections.get(cat)
+        if coll is None:
+            continue
+        coll.is_visible = enabled
+        for b in coll.bones:
+            # Heroforge itself skins with the helper bones and flags many main joints (knee, thigh, ...) as
+            # non-deforming; for automatic weights a checked category simply deforms
+            b.use_deform = enabled
+
+
+def _category_update(self, context):
+    apply_category(context, self.name, self.enabled)
+
+
+class HerosaverCategory(bpy.types.PropertyGroup):
+    # name: the bone collection
+    enabled: BoolProperty(name='Use', default=True, update=_category_update,
+                          description='Checked: visible and deforming. Unchecked: hidden, no automatic weights')
+    count: bpy.props.IntProperty()
+
+
+class HEROSAVER_OT_sort_bones(bpy.types.Operator):
+    """Sort the bones of every _TPose / _Pose armature into bone collections (Core, Skirt, Fat, Muscle, ...).
+Nothing is deleted; unchecked collections are hidden and don't deform"""
+    bl_idname = 'herosaver.sort_bones'
+    bl_label = 'Sort Bones'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        try:
-            rx = re.compile(self.keep)
-        except re.error as e:
-            self.report({'ERROR'}, f'Invalid pattern: {e}')
-            return {'CANCELLED'}
-        arms = [o for o in context.scene.objects if (armature_info(o) or ('', ''))[0] == self.armature]
+        arms = herosaver_armatures(context)
         if not arms:
-            self.report({'ERROR'}, f'No "{self.armature}_TPose" / "{self.armature}_Pose" armature found')
+            self.report({'ERROR'}, 'No "<name>_TPose" / "<name>_Pose" armature found. Import and sort first')
             return {'CANCELLED'}
-        removed = 0
+        order = [n for n, _, _ in BONE_CATEGORIES] + ['Other']
+        counts = {}
         for arm in arms:
-            removed += remove_bones(context, arm, lambda n: not rx.search(n))
-        left = len(arms[0].data.bones)
-        self.report({'INFO'}, f'Herosaver: removed {removed} bones, {left} left per armature')
+            colls = arm.data.collections
+            human = any(b.name.startswith('main_COG') for b in arm.data.bones)
+            for b in arm.data.bones:
+                cat = bone_category(b.name, human)
+                for c in list(b.collections):
+                    c.unassign(b)
+                coll = colls.get(cat) or colls.new(cat)
+                coll.assign(b)
+                if armature_info(arm)[1] == 'TPose':
+                    counts[cat] = counts.get(cat, 0) + 1
+            for c in list(colls):
+                if not c.bones and c.name not in order:
+                    colls.remove(c)
+        items = context.scene.herosaver_categories
+        previous = {i.name: i.enabled for i in items}
+        items.clear()
+        for cat in order:
+            if cat not in counts:
+                continue
+            item = items.add()
+            item.name = cat
+            item.count = counts[cat]
+            item['enabled'] = previous.get(cat, CATEGORY_DEFAULT.get(cat, False))  # no update storm
+            apply_category(context, cat, item.enabled)
+        off = sum(i.count for i in items if not i.enabled)
+        self.report({'INFO'}, f'Herosaver: {sum(counts.values())} bones in {len(items)} collections, '
+                              f'{off} hidden and non-deforming')
         return {'FINISHED'}
 
 
@@ -993,7 +1096,13 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         op.clean = False
         col.operator(HEROSAVER_OT_clean.bl_idname, text='2. Clean Meshes', icon='MOD_REMESH')
         col.operator(HEROSAVER_OT_organize.bl_idname, text='3. Sort into Collections', icon='OUTLINER_COLLECTION')
-        col.operator(HEROSAVER_OT_simplify.bl_idname, text='4. Simplify Human Rig', icon='BONE_DATA')
+        col.operator(HEROSAVER_OT_sort_bones.bl_idname, text='4. Sort Bones', icon='BONE_DATA')
+        items = context.scene.herosaver_categories
+        if items:
+            box = col.box()
+            grid = box.grid_flow(columns=2, even_columns=True, align=True)
+            for item in items:
+                grid.prop(item, 'enabled', text=f'{item.name} ({item.count})')
         col.operator(HEROSAVER_OT_bind.bl_idname, text='5. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
         row.operator(HEROSAVER_OT_pose.bl_idname, text='6. On-screen Pose', icon='ARMATURE_DATA')
@@ -1004,17 +1113,19 @@ def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HEROSAVER_OT_simplify, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HerosaverCategory, HEROSAVER_OT_sort_bones, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
+    bpy.types.Scene.herosaver_categories = bpy.props.CollectionProperty(type=HerosaverCategory)
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
+    del bpy.types.Scene.herosaver_categories
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 
