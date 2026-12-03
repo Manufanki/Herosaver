@@ -87,6 +87,35 @@ export const buildArmatures = (object3d, options = {}) => {
     }
   })
 
+  // 'deform' mode: deform bones plus the joints that connect them. Starting from deform bones and all
+  // their ancestors, drop every non-deform bone with at most one kept child (pure helper chains);
+  // what remains besides deform bones are the branching joints (spine, shoulders, elbows, fingers...)
+  const keptBones = new Map()
+  for (const sk of skeletons) {
+    const deform = deformBones.get(sk)
+    const inSkel = new Set(sk.bones.filter(Boolean))
+    const keep = new Set()
+    for (const b of deform) {
+      let x = b
+      while (x && x.isBone && inSkel.has(x) && !keep.has(x)) { keep.add(x); x = x.parent }
+    }
+    const keptParent = b => {
+      let x = b.parent
+      while (x) { if (keep.has(x)) return x; x = x.parent }
+      return null
+    }
+    let changed = true
+    while (changed) {
+      changed = false
+      const kids = new Map()
+      keep.forEach(b => { const p = keptParent(b); if (p) kids.set(p, (kids.get(p) || 0) + 1) })
+      for (const b of [...keep]) {
+        if (!deform.has(b) && (kids.get(b) || 0) <= 1) { keep.delete(b); changed = true }
+      }
+    }
+    keptBones.set(sk, keep)
+  }
+
   const scene = new Scene()
   scene.name = 'Armatures'
   const usedNames = new Set()
@@ -109,7 +138,7 @@ export const buildArmatures = (object3d, options = {}) => {
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
       if (boneMode === 'useful' && bone.isUseful === false) return
-      if (boneMode === 'deform' && !deformBones.get(skeleton).has(bone)) return
+      if (boneMode === 'deform' && !keptBones.get(skeleton).has(bone)) return
       const world = variant === 'bind'
         ? new Matrix4().getInverse(skeleton.boneInverses[i])
         : frameInverse.clone().multiply(bone.matrixWorld)
@@ -129,6 +158,8 @@ export const buildArmatures = (object3d, options = {}) => {
     for (const src of rest.keys()) {
       const b = new Bone()
       b.name = unique(cleanName(src.name, `bone_${newBones.size}`), boneNames)
+      // exported as glTF extras; tools/blender_rig_stl.py uses it to set use_deform
+      b.userData.deform = deformBones.get(skeleton).has(src)
       newBones.set(src, b)
     }
 

@@ -66,7 +66,11 @@ def set_deform_bones(arm, cfg):
     skip = re.compile(cfg['skip_bones']) if cfg['skip_bones'] else None
     count = 0
     for b in arm.data.bones:
-        deform = bool(use.search(b.name)) and not (skip and skip.search(b.name))
+        if 'deform' in b.keys():
+            # flag written by Herosaver: connecting joints are kept for the hierarchy but don't deform
+            deform = bool(b['deform'])
+        else:
+            deform = bool(use.search(b.name)) and not (skip and skip.search(b.name))
         b.use_deform = deform
         count += deform
     print(f'[herosaver] {count} deform bones of {len(arm.data.bones)}')

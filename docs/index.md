@@ -76,7 +76,7 @@ g().then(() => saveArmature())
 // only one variant
 g().then(() => saveArmature({ pose: 'bind' }))     // T-pose only
 g().then(() => saveArmature({ pose: 'current' }))  // on-screen pose only
-// bones: 'deform' (default, only bones that move geometry), 'useful' or 'all'
+// bones: 'deform' (default: bones that move geometry + the joints connecting them, marked deform=false), 'useful' or 'all'
 g().then(() => saveArmature({ bones: 'all' }))
 ```
 
