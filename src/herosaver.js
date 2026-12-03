@@ -36,7 +36,10 @@ const exportRig = (options = {}) => new Promise(resolve => {
     const extra = buildArmatures(character, { scale: options.scale, usefulOnly: options.usefulOnly, frame: options.frame, pose: 'both' })
     for (const child of [...extra.children]) scene.add(child)
   }
-  sanitizeExport(scene, animations)
+  // the extra armatures already carry the on-screen pose; a "Pose" action would be applied by
+  // Blender on import and move rigid parts out of the T-pose, so it is opt-in then
+  const clips = options.armatures !== false && !options.poseAction ? [] : animations
+  sanitizeExport(scene, clips)
   const binary = options.binary !== false
   new GLTFExporter().parse(scene, result => {
     if (binary) {
@@ -45,7 +48,7 @@ const exportRig = (options = {}) => new Promise(resolve => {
       saveAs(new Blob([JSON.stringify(result)], { type: 'model/gltf+json;charset=utf-8' }), `${getName()}.gltf`)
     }
     resolve()
-  }, { binary, animations, onlyVisible: false })
+  }, { binary, animations: clips, onlyVisible: false })
 })
 
 // export rigged character as GLB file
@@ -64,3 +67,6 @@ window.saveArmature = (options = {}) => new Promise(resolve => {
     resolve()
   }, { binary: true, onlyVisible: false })
 })
+
+// building blocks, e.g. for debugging in the console
+window.herosaver = { buildRig, buildArmatures, sanitizeExport }

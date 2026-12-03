@@ -172,6 +172,30 @@ export const buildRig = (object3d, options = {}) => {
 
   // world matrix of each exported bone in the exported rest pose
   const restWorld = new Map()
+  const hasBind = b => !!(bindWorld.get(b) || globalBind.get(b))
+  const rest = b => (bindWorld.has(b) ? resolveRest(b) : globalBind.get(b))
+  const boundAncestor = bone => {
+    let o = bone.parent
+    while (o) {
+      if (o.isBone && (hasBind(o) || bindWorld.has(o))) return o
+      o = o.parent
+    }
+    return null
+  }
+  let boundPositions = null
+  const nearestBound = bone => {
+    if (!boundPositions) {
+      boundPositions = [...globalBind.keys()].map(b => [b, new Vector3().setFromMatrixPosition(cw(b))])
+    }
+    const pos = new Vector3().setFromMatrixPosition(cw(bone))
+    let best = null
+    let bestD = Infinity
+    for (const [b, bp] of boundPositions) {
+      const d = bp.distanceToSquared(pos)
+      if (d < bestD) { bestD = d; best = b }
+    }
+    return best
+  }
   const resolveRest = bone => {
     if (restWorld.has(bone)) return restWorld.get(bone)
     let m
@@ -179,12 +203,16 @@ export const buildRig = (object3d, options = {}) => {
       m = cw(bone)
     } else if (bindWorld.get(bone)) {
       m = bindWorld.get(bone).clone()
-    } else if (bone.parent && bone.parent.isBone) {
-      // bone without inverse bind matrix: keep its current offset to the parent
-      const parentCurrentInv = new Matrix4().getInverse(cw(bone.parent))
-      m = resolveRest(bone.parent).clone().multiply(parentCurrentInv).multiply(cw(bone))
     } else {
-      m = cw(bone)
+      // bone without inverse bind matrix: keep its current offset to the nearest bound ancestor
+      // (also through plain Object3Ds), or, for parts glued onto a surface, to the nearest bound bone
+      const anchor = boundAncestor(bone) || nearestBound(bone)
+      if (anchor) {
+        const anchorRest = rest(anchor)
+        m = anchorRest.clone().multiply(new Matrix4().getInverse(cw(anchor))).multiply(cw(bone))
+      } else {
+        m = cw(bone)
+      }
     }
     restWorld.set(bone, m)
     return m
