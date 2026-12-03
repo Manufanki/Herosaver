@@ -120,5 +120,8 @@ g().then(() => saveStl())
 File > Import > Herosaver (.glb) imports a `saveGlb()` file and sorts it into one collection per part
 (human, items, baseplate and one per creature, e.g. canine, hawk), removes the merged helper armature and the
 placeholders, and parents rigid parts (eyes, teeth, belt items) to their bone of the `_TPose` armature.
-The sidebar (N) tab "Herosaver" does the same for an already imported file and switches the `_TPose`
-armatures between the T-pose and the on-screen pose.
+The sidebar (N) tab "Herosaver" runs it step by step: 1. Import, 2. Sort into Collections,
+3. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
+the base stays static; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row),
+4. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures; T-Pose resets them).
+The meshes are sorted by collection, so move a mesh to another collection to bind it to another armature.

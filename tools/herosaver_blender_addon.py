@@ -12,8 +12,14 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   - rigid parts (eyes, teeth, items on a hand or belt) are parented to their bone of the _TPose armature,
     so they follow it when you pose it.
 
-The same clean-up is available for an already imported GLB: 3D View > Sidebar (N) > Herosaver.
-The sidebar also poses the _TPose armatures like the on-screen pose (from the _Pose armatures) and back.
+3D View > Sidebar (N) > Herosaver runs the same in four steps:
+  1. Import          - plain glTF import
+  2. Sort            - collections, merged armature and placeholders removed, rigid parts on their bones
+  3. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
+                       (the 'items' collection goes to the human). Ear bones only deform ear meshes
+                       (left/right matched), teeth bones only deform teeth meshes; those meshes are
+                       weighted to those bones only.
+  4. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
 
 Older GLBs without Herosaver metadata are sorted by names and vertex groups instead.
 """
@@ -21,7 +27,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 0, 0),
+    'version': (1, 1, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -245,6 +251,209 @@ def organize(context, objects, title, remove_rig=True, remove_placeholders=True,
     return counts, attached, len(merged) if remove_rig else 0
 
 
+EAR_BONE_RE = re.compile(r'(?:^|_)ear[LR]?_|Ear')
+TEETH_RE = re.compile(r'teeth|tooth', re.I)
+SIDE_RE = re.compile(r'[eE]ar(?:Lower|Upper)?([LR])')
+
+
+def special_kind(name):
+    """'ear' / 'teeth' for ear and teeth bones or meshes, else None"""
+    if TEETH_RE.search(name):
+        return 'teeth'
+    if EAR_BONE_RE.search(name):
+        return 'ear'
+    return None
+
+
+def side_of(name):
+    m = SIDE_RE.search(name)
+    return m.group(1) if m else None
+
+
+def jaw_of(name, is_bone):
+    """'upper' / 'lower' row of a teeth mesh (teethHumanUpperMiddle) or bone (teeth_TOP_L1, teethB_snap)"""
+    if is_bone:
+        if re.search(r'TOP|teethT', name):
+            return 'upper'
+        if re.search(r'BOT|teethB', name):
+            return 'lower'
+        return None
+    if re.search(r'upper|top', name, re.I):
+        return 'upper'
+    if re.search(r'lower|bot', name, re.I):
+        return 'lower'
+    return None
+
+
+def base_deform(bone):
+    """deform flag as exported by Herosaver (connecting joints are False)"""
+    return bool(bone['deform']) if 'deform' in bone.keys() else True
+
+
+def auto_weight(meshes, arm, deform_bones):
+    """parent meshes to arm with automatic weights, using only `deform_bones`; returns meshes left without weights"""
+    if not meshes or not deform_bones:
+        return list(meshes)
+    for b in arm.data.bones:
+        b.use_deform = b.name in deform_bones
+    bpy.ops.object.select_all(action='DESELECT')
+    for m in meshes:
+        m.select_set(True)
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+    failed = []
+    for m in meshes:
+        names = {g.index: g.name for g in m.vertex_groups if g.name in deform_bones}
+        if not any(g.group in names and g.weight > 0 for v in m.data.vertices for g in v.groups):
+            failed.append(m)
+    return failed
+
+
+def nearest_bone_weights(mesh, arm, deform_bones):
+    """fallback when bone heat fails: every vertex fully on its nearest bone segment"""
+    from mathutils.geometry import intersect_point_line
+    to_arm = arm.matrix_world.inverted() @ mesh.matrix_world
+    bones = [arm.data.bones[n] for n in deform_bones]
+    groups = {}
+    for v in mesh.data.vertices:
+        co = to_arm @ v.co
+        best, best_d = None, None
+        for b in bones:
+            pt, t = intersect_point_line(co, b.head_local, b.tail_local)
+            if t < 0:
+                pt = b.head_local
+            elif t > 1:
+                pt = b.tail_local
+            d = (pt - co).length_squared
+            if best_d is None or d < best_d:
+                best, best_d = b.name, d
+        if best not in groups:
+            groups[best] = mesh.vertex_groups.get(best) or mesh.vertex_groups.new(name=best)
+        groups[best].add([v.index], 1.0, 'REPLACE')
+
+
+def bind_armature(context, arm, meshes, rebind=False):
+    """automatic weights for one armature; ear/teeth bones only for ear/teeth meshes"""
+    report = {'bound': 0, 'special': 0, 'fallback': []}
+    meshes = [m for m in meshes if m.type == 'MESH' and not (m.parent and m.parent_type == 'BONE')]
+    if not rebind:
+        meshes = [m for m in meshes if not any(x.type == 'ARMATURE' for x in m.modifiers)]
+    else:
+        for m in meshes:
+            for x in [x for x in m.modifiers if x.type == 'ARMATURE']:
+                m.modifiers.remove(x)
+            m.vertex_groups.clear()
+            if m.parent:
+                w = m.matrix_world.copy()
+                m.parent = None
+                m.matrix_world = w
+    if not meshes:
+        return report
+
+    original = {b.name: b.use_deform for b in arm.data.bones}
+    deform = {b.name for b in arm.data.bones if base_deform(b)}
+    special = {n: special_kind(n) for n in deform}
+    normal_bones = {n for n in deform if not special[n]}
+
+    pose_position = arm.data.pose_position
+    arm.data.pose_position = 'REST'
+    hidden = [o for o in meshes + [arm] if o.hide_get() or o.hide_viewport]
+    for o in hidden:
+        o.hide_set(False)
+        o.hide_viewport = False
+    try:
+        normal_meshes, special_meshes = [], []
+        for m in meshes:
+            kind = special_kind(base_name(m))
+            bones = {n for n in deform if special[n] == kind} if kind else set()
+            if kind == 'ear' and side_of(base_name(m)):
+                sided = {n for n in bones if side_of(n) == side_of(base_name(m))}
+                bones = sided or bones
+            if kind == 'teeth' and jaw_of(base_name(m), False):
+                row = {n for n in bones if jaw_of(n, True) == jaw_of(base_name(m), False)}
+                bones = row or bones
+            if bones:
+                special_meshes.append((m, bones))
+            else:
+                normal_meshes.append(m)
+
+        jobs = [(normal_meshes, normal_bones)] + [([m], bones) for m, bones in special_meshes]
+        for group, bones in jobs:
+            failed = auto_weight(group, arm, bones)
+            for m in failed:
+                nearest_bone_weights(m, arm, bones)
+                report['fallback'].append(m.name)
+        report['bound'] = len(normal_meshes)
+        report['special'] = len(special_meshes)
+    finally:
+        for b in arm.data.bones:
+            # every exported deform bone deforms again; the vertex groups keep ear/teeth bones on their meshes
+            b.use_deform = b.name in deform if b.name in original else b.use_deform
+        arm.data.pose_position = pose_position
+        for o in hidden:
+            o.hide_set(True)
+    return report
+
+
+def bind_targets(context):
+    """[(tpose armature, meshes)]: the meshes of the armature's collection; 'items' go to the human"""
+    result = []
+    human = None
+    for o in context.scene.objects:
+        info = armature_info(o)
+        if not info or info[1] != 'TPose':
+            continue
+        coll = o.users_collection[0] if o.users_collection else None
+        meshes = [m for m in (coll.objects if coll else []) if m.type == 'MESH']
+        if coll and re.sub(r'\.\d{3}$', '', coll.name) == 'baseplate':
+            # the base itself stays static, only a base item (e.g. a rock or animal on the base) is bound
+            meshes = [m for m in meshes if ITEM_RE.search(base_name(m))]
+        result.append((o, meshes))
+        if info[0] == HUMAN:
+            human = (o, coll)
+    if human and human[1]:
+        parent = next((c for c in bpy.data.collections if human[1].name in c.children), None)
+        siblings = parent.children if parent else []
+        items = next((c for c in siblings if re.sub(r'\.\d{3}$', '', c.name) == 'items'), None)
+        if items:
+            for arm, meshes in result:
+                if arm == human[0]:
+                    meshes.extend(m for m in items.objects if m.type == 'MESH')
+    return result
+
+
+class HEROSAVER_OT_bind(bpy.types.Operator):
+    """Parent the meshes of each creature's collection to its _TPose armature with automatic weights.
+Ear and teeth bones only deform the ear and teeth meshes"""
+    bl_idname = 'herosaver.bind'
+    bl_label = 'Bind with Automatic Weights'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    rebind: BoolProperty(name='Rebind', default=False,
+                         description='Also rebind meshes that already have an armature (their weights are replaced)')
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        targets = bind_targets(context)
+        if not targets:
+            self.report({'ERROR'}, 'No "<name>_TPose" armature found. Import and sort first')
+            return {'CANCELLED'}
+        total, special, fallback = 0, 0, []
+        for arm, meshes in targets:
+            r = bind_armature(context, arm, meshes, self.rebind)
+            total += r['bound'] + r['special']
+            special += r['special']
+            fallback += r['fallback']
+            print(f'[herosaver] {arm.name}: {r}')
+        msg = f'Herosaver: bound {total} meshes ({special} ear/teeth) to {len(targets)} armature(s)'
+        if fallback:
+            msg += f'; nearest-bone weights for {", ".join(fallback)} (bone heat failed)'
+        self.report({'WARNING'} if fallback else {'INFO'}, msg)
+        return {'FINISHED'}
+
+
 class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
     """Import a Herosaver GLB and sort it into collections"""
     bl_idname = 'import_scene.herosaver_glb'
@@ -259,12 +468,17 @@ class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
                                       description='Delete the tiny "<name>_placeholder" meshes of the armatures')
     attach_rigid: BoolProperty(name='Attach rigid parts to bones', default=True,
                                description='Parent eyes, teeth and items to their bone of the _TPose armature')
+    organize: BoolProperty(name='Sort into collections', default=True,
+                           description='Run "Sort into Collections" right after the import')
 
     def execute(self, context):
         before = set(bpy.data.objects)
         result = bpy.ops.import_scene.gltf(filepath=self.filepath)
         if 'FINISHED' not in result:
             return result
+        if not self.organize:
+            context.scene['herosaver_title'] = os.path.splitext(os.path.basename(self.filepath))[0]
+            return {'FINISHED'}
         new = [o for o in bpy.data.objects if o not in before]
         title = os.path.splitext(os.path.basename(self.filepath))[0]
         counts, attached, removed = organize(context, new, title, self.remove_rig, self.remove_placeholders, self.attach_rigid)
@@ -282,7 +496,7 @@ class HEROSAVER_OT_organize(bpy.types.Operator):
     remove_rig: BoolProperty(name='Remove merged armature', default=True)
     remove_placeholders: BoolProperty(name='Remove placeholders', default=True)
     attach_rigid: BoolProperty(name='Attach rigid parts to bones', default=True)
-    title: StringProperty(name='Collection', default='Herosaver')
+    title: StringProperty(name='Collection', default='', description='Name of the parent collection (default: file name)')
 
     def execute(self, context):
         if context.mode != 'OBJECT':
@@ -291,7 +505,8 @@ class HEROSAVER_OT_organize(bpy.types.Operator):
         # include the children of selected armatures
         for o in list(objs):
             objs.extend(c for c in o.children_recursive if c not in objs)
-        counts, attached, removed = organize(context, objs, self.title, self.remove_rig, self.remove_placeholders, self.attach_rigid)
+        title = self.title or context.scene.get('herosaver_title') or 'Herosaver'
+        counts, attached, removed = organize(context, objs, title, self.remove_rig, self.remove_placeholders, self.attach_rigid)
         self.report({'INFO'}, f'Herosaver: {sum(counts.values())} meshes in {len(counts)} collections, '
                               f'{attached} rigid parts attached, {removed} merged armature(s) removed')
         return {'FINISHED'}
@@ -344,12 +559,12 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         col = self.layout.column(align=True)
-        col.operator(HEROSAVER_OT_import.bl_idname, icon='IMPORT')
-        col.operator(HEROSAVER_OT_organize.bl_idname, icon='OUTLINER_COLLECTION')
-        col.separator()
-        col.label(text='_TPose armatures:')
+        op = col.operator(HEROSAVER_OT_import.bl_idname, text='1. Import GLB', icon='IMPORT')
+        op.organize = False
+        col.operator(HEROSAVER_OT_organize.bl_idname, text='2. Sort into Collections', icon='OUTLINER_COLLECTION')
+        col.operator(HEROSAVER_OT_bind.bl_idname, text='3. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
-        row.operator(HEROSAVER_OT_pose.bl_idname, icon='ARMATURE_DATA')
+        row.operator(HEROSAVER_OT_pose.bl_idname, text='4. On-screen Pose', icon='ARMATURE_DATA')
         row.operator(HEROSAVER_OT_rest.bl_idname, icon='LOOP_BACK')
 
 
@@ -357,7 +572,7 @@ def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_organize, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_organize, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
 
 
 def register():
