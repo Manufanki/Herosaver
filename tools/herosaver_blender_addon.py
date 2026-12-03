@@ -12,16 +12,17 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   - rigid parts (eyes, teeth, items on a hand or belt) are parented to their bone of the _TPose armature,
     so they follow it when you pose it.
 
-3D View > Sidebar (N) > Herosaver runs the same in four steps:
+3D View > Sidebar (N) > Herosaver runs the same in five steps:
   1. Import          - plain glTF import
-  2. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
+  2. Clean           - merge vertices by distance, then triangles to quads (every mesh)
+  3. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
                        their chain (the glTF importer leaves e.g. leg bones pointing sideways),
                        rigid parts on their bones
-  3. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
+  4. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes; those meshes are
                        weighted to those bones only.
-  4. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
+  5. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
 
 Older GLBs without Herosaver metadata are sorted by names and vertex groups instead.
 """
@@ -29,7 +30,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 2, 0),
+    'version': (1, 3, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -40,7 +41,7 @@ import os
 import re
 
 import bpy
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, FloatProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix
 
@@ -556,6 +557,66 @@ Ear and teeth bones only deform the ear and teeth meshes"""
         return {'FINISHED'}
 
 
+def clean_meshes(meshes, merge_distance=0.0001, quads=True, face_angle=40.0, shape_angle=40.0):
+    """merge vertices by distance, then join triangles to quads; returns (vertices removed, faces before, after)"""
+    import bmesh
+    from math import radians
+    removed = before = after = 0
+    for m in meshes:
+        bm = bmesh.new()
+        bm.from_mesh(m.data)
+        verts = len(bm.verts)
+        before += len(bm.faces)
+        # merging first connects the triangles, so the quad pass can join across former seams
+        if merge_distance > 0:
+            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=merge_distance)
+        if quads:
+            bmesh.ops.join_triangles(bm, faces=bm.faces, angle_face_threshold=radians(face_angle),
+                                     angle_shape_threshold=radians(shape_angle),
+                                     cmp_seam=False, cmp_sharp=False, cmp_uvs=False, cmp_vcols=False, cmp_materials=True)
+        removed += verts - len(bm.verts)
+        after += len(bm.faces)
+        bm.to_mesh(m.data)
+        bm.free()
+        m.data.update()
+    return removed, before, after
+
+
+def cleanable_meshes(context, objects):
+    shapes = {pb.custom_shape for o in context.scene.objects if o.type == 'ARMATURE' for pb in o.pose.bones if pb.custom_shape}
+    seen, result = set(), []
+    for o in objects:
+        if o.type != 'MESH' or o in shapes or base_name(o).endswith('_placeholder'):
+            continue
+        if o.data in seen:
+            continue
+        seen.add(o.data)
+        result.append(o)
+    return result
+
+
+class HEROSAVER_OT_clean(bpy.types.Operator):
+    """Merge vertices by distance and turn triangles into quads on every mesh (selected ones, or all if none are selected)"""
+    bl_idname = 'herosaver.clean'
+    bl_label = 'Clean Meshes'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    merge_distance: FloatProperty(name='Merge Distance', default=0.0001, min=0.0, precision=5, unit='LENGTH')
+    quads: BoolProperty(name='Triangles to Quads', default=True)
+    face_angle: FloatProperty(name='Max Face Angle', default=40.0, min=0.0, max=180.0,
+                              description='Only join triangles whose normals differ less (degrees)')
+    shape_angle: FloatProperty(name='Max Shape Angle', default=40.0, min=0.0, max=180.0,
+                               description='Only join triangles that give a reasonably square quad (degrees)')
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        meshes = cleanable_meshes(context, list(context.selected_objects) or list(context.scene.objects))
+        removed, before, after = clean_meshes(meshes, self.merge_distance, self.quads, self.face_angle, self.shape_angle)
+        self.report({'INFO'}, f'Herosaver: {len(meshes)} meshes, {removed} vertices merged, faces {before} -> {after}')
+        return {'FINISHED'}
+
+
 class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
     """Import a Herosaver GLB and sort it into collections"""
     bl_idname = 'import_scene.herosaver_glb'
@@ -572,6 +633,8 @@ class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
                                description='Parent eyes, teeth and items to their bone of the _TPose armature')
     fix_bones: BoolProperty(name='Fix bone orientation', default=True,
                             description='Point the _TPose bones along their chain (legs downwards) instead of the glTF axis')
+    clean: BoolProperty(name='Clean meshes', default=True,
+                        description='Merge vertices by distance and turn triangles into quads')
     organize: BoolProperty(name='Sort into collections', default=True,
                            description='Run "Sort into Collections" right after the import')
 
@@ -580,6 +643,8 @@ class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
         result = bpy.ops.import_scene.gltf(filepath=self.filepath)
         if 'FINISHED' not in result:
             return result
+        if self.clean:
+            clean_meshes(cleanable_meshes(context, [o for o in bpy.data.objects if o not in before]))
         if not self.organize:
             context.scene['herosaver_title'] = os.path.splitext(os.path.basename(self.filepath))[0]
             return {'FINISHED'}
@@ -667,10 +732,12 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         col = self.layout.column(align=True)
         op = col.operator(HEROSAVER_OT_import.bl_idname, text='1. Import GLB', icon='IMPORT')
         op.organize = False
-        col.operator(HEROSAVER_OT_organize.bl_idname, text='2. Sort into Collections', icon='OUTLINER_COLLECTION')
-        col.operator(HEROSAVER_OT_bind.bl_idname, text='3. Bind with Automatic Weights', icon='MOD_ARMATURE')
+        op.clean = False
+        col.operator(HEROSAVER_OT_clean.bl_idname, text='2. Clean Meshes', icon='MOD_REMESH')
+        col.operator(HEROSAVER_OT_organize.bl_idname, text='3. Sort into Collections', icon='OUTLINER_COLLECTION')
+        col.operator(HEROSAVER_OT_bind.bl_idname, text='4. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
-        row.operator(HEROSAVER_OT_pose.bl_idname, text='4. On-screen Pose', icon='ARMATURE_DATA')
+        row.operator(HEROSAVER_OT_pose.bl_idname, text='5. On-screen Pose', icon='ARMATURE_DATA')
         row.operator(HEROSAVER_OT_rest.bl_idname, icon='LOOP_BACK')
 
 
@@ -678,7 +745,7 @@ def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_organize, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
 
 
 def register():
