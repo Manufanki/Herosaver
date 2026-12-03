@@ -33,7 +33,7 @@ window.saveObj = subdivisions => {
 const exportRig = (options = {}) => new Promise(resolve => {
   const { scene, animations } = buildRig(character, { mirroredPose: !!character.data.mirroredPose, ...options })
   if (options.armatures !== false) {
-    const extra = buildArmatures(character, { scale: options.scale, bones: options.bones, usefulOnly: options.usefulOnly, frame: options.frame, pose: 'both' })
+    const extra = buildArmatures(character, { scale: options.scale, bones: options.bones, usefulOnly: options.usefulOnly, frame: options.frame, exclude: options.exclude, pose: 'both' })
     for (const child of [...extra.children]) scene.add(child)
   }
   // the extra armatures already carry the on-screen pose; a "Pose" action would be applied by

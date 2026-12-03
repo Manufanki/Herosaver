@@ -28,6 +28,9 @@ const cleanName = (name, fallback) => (name || fallback).replace(/[[\]./:\s]/g, 
  *   (usefulOnly: true is an alias for bones: 'useful')
  *   frame: 'character' (default) - on-screen pose relative to the character (removes the site's turntable rotation/offset)
  *          'world'               - on-screen pose in the site's world space
+ *   exclude: RegExp of bone names to leave out (default /faceCage/i: the ~950 face-control bones of the head;
+ *            what they move, e.g. hair and eyebrows, is attributed to the nearest kept ancestor, the head).
+ *            null keeps every bone.
  *   pose: 'both' (default) - every skeleton twice: "<name>_TPose" (bind pose) and "<name>_Pose" (on-screen pose)
  *         'bind'           - only the bind pose (T/A-pose)
  *         'current'        - only the on-screen pose
@@ -40,6 +43,19 @@ export const buildArmatures = (object3d, options = {}) => {
   const boneMode = options.bones || (options.usefulOnly ? 'useful' : 'deform')
   object3d.updateMatrixWorld(true)
   const frameInverse = options.frame === 'world' ? new Matrix4() : new Matrix4().getInverse(object3d.matrixWorld)
+  const exclude = options.exclude === undefined ? /faceCage/i : options.exclude
+  const excluded = bone => !!(exclude && bone && bone.name && exclude.test(bone.name))
+  // excluded bones hand their role over to the nearest ancestor that is kept
+  const ancestorCache = new Map()
+  const keptAncestor = bone => {
+    if (!bone) return null
+    if (!ancestorCache.has(bone)) {
+      let x = bone
+      while (x && x.isBone && excluded(x)) x = x.parent
+      ancestorCache.set(bone, x && x.isBone ? x : null)
+    }
+    return ancestorCache.get(bone)
+  }
   const variants = options.pose === 'bind' ? ['bind'] : options.pose === 'current' ? ['current'] : ['bind', 'current']
 
   const skeletons = []
@@ -55,12 +71,13 @@ export const buildArmatures = (object3d, options = {}) => {
 
   // bones that actually move geometry, per skeleton
   const deformBones = new Map(skeletons.map(sk => [sk, new Set()]))
+  const skeletonBones = new Map(skeletons.map(sk => [sk, new Set(sk.bones.filter(Boolean))]))
   const markIndices = (sk, indexArray, weightArray, pairs) => {
     const set = deformBones.get(sk)
     for (let i = 0; i < indexArray.length; i += pairs ? 2 : 1) {
       const w = pairs ? indexArray[i + 1] : weightArray[i]
-      const bone = sk.bones[indexArray[i]]
-      if (w !== 0 && bone) set.add(bone)
+      const bone = keptAncestor(sk.bones[indexArray[i]])
+      if (w !== 0 && bone && skeletonBones.get(sk).has(bone)) set.add(bone)
     }
   }
   object3d.traverseVisible(o => {
@@ -83,7 +100,8 @@ export const buildArmatures = (object3d, options = {}) => {
       // rigid part: the bone it hangs on deforms it
       let b = o.parent
       while (b && !b.isBone) b = b.parent
-      if (b) for (const [sk, set] of deformBones) if (sk.bones.includes(b)) set.add(b)
+      b = keptAncestor(b)
+      if (b) for (const [sk, set] of deformBones) if (skeletonBones.get(sk).has(b)) set.add(b)
     }
   })
 
@@ -137,6 +155,7 @@ export const buildArmatures = (object3d, options = {}) => {
     const rest = new Map()
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
+      if (excluded(bone)) return
       if (boneMode === 'useful' && bone.isUseful === false) return
       if (boneMode === 'deform' && !keptBones.get(skeleton).has(bone)) return
       const world = variant === 'bind'
