@@ -14,6 +14,7 @@ You can drag these to your bookmark-bar:
 
 - [Hero STL](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveStl()))())
 - [Hero OBJ](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveObj()))())
+- [Hero GLB (rigged)](javascript:(() => fetch('https://raw.githubusercontent.com/Manufanki/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGlb()))())
 
 
 Go to the page and click the bookmarklet, and it will save the file for you.
@@ -37,10 +38,62 @@ g().then(() => saveStl())
 // get OBJ file
 g().then(() => saveObj())
 
+// get GLB file with armature (skeleton) + skin weights, e.g. for Blender
+g().then(() => saveGlb())
+
 // or
 // subdivide 2 (increase smoothing quality)
 g().then(() => saveStl(2))
 ```
+
+### Rigged export (armature + weights)
+
+`saveGlb()` (binary `.glb`) and `saveGltf()` (`.gltf` JSON) export the character as skinned meshes with one shared armature and all skin weights (more than 4 influences per vertex are kept as `JOINTS_1`/`WEIGHTS_1` etc.). STL and OBJ cannot hold a rig, so use these for animation/posing.
+
+Options:
+
+```js
+// pose: 'bind' (default) - the armature rest pose is the model's bind pose (clean rig for re-posing).
+//                          The pose you see on screen is stored as a one-frame action called "Pose".
+//       'current'        - mesh and armature rest pose are exactly what you see on screen.
+// scale: uniform scale of the whole export (default 1)
+// frame: 'character' (default) - placement relative to the figure (no turntable rotation), parts line up with the
+//        "<name>_TPose" armatures; 'world' - raw world placement
+// armatures: also add every skeleton as extra armatures "<name>_TPose" and "<name>_Pose" (default true)
+g().then(() => saveGlb({ pose: 'bind', scale: 1 }))
+g().then(() => saveGlb({ armatures: false }))
+g().then(() => saveGlb({ pose: 'current' }))
+```
+
+In Blender use *File > Import > glTF 2.0 (.glb/.gltf)*. With `pose: 'bind'`, select the armature and assign the "Pose" action (Dope Sheet > Action Editor) to see the on-screen pose. Smoothing/subdivision is not applied to the rigged export; add a *Subdivision Surface* modifier in Blender instead.
+
+### Armature only (T-pose)
+
+`saveArmature()` downloads only the skeleton(s) of the figure as `.glb`, one armature per skeleton (e.g. hero, companion animals), each **twice**: `<name>_TPose` (bind pose, T/A-pose) and `<name>_Pose` (the pose you see on screen). Both use the same bone names. No mesh or weights are included; each armature has a tiny placeholder mesh so Blender imports it as a real armature (you can delete it).
+
+```js
+g().then(() => saveArmature())
+// only one variant
+g().then(() => saveArmature({ pose: 'bind' }))     // T-pose only
+g().then(() => saveArmature({ pose: 'current' }))  // on-screen pose only
+// bones: 'deform' (default: bones that move geometry + the joints connecting them, marked deform=false), 'useful' or 'all'
+g().then(() => saveArmature({ bones: 'all' }))
+// exclude: RegExp of bone names to leave out (default /faceCage/i: the ~950 facial-control bones; hair and
+// eyebrows then follow the head). exclude: null keeps them. Works for saveGlb() too.
+g().then(() => saveArmature({ exclude: null }))
+```
+
+### Rig your own STL in Blender
+
+If you have your own (e.g. purchased) posed STL of the figure, `tools/blender_rig_stl.py` binds it to the exported armature:
+
+1. Import your STL and the GLB from `saveArmature()` into Blender.
+2. Move/rotate/scale the **STL** so it sits on the `<name>_Pose` armature (leave the armatures untouched).
+3. Select the STL, open the script in the Scripting tab, set `pose_armature` / `tpose_armature` in `CONFIG`, run it.
+
+It binds the mesh with automatic weights (deform bones only), poses the rig into the T-pose from `<name>_TPose` and, optionally, applies that as the new rest pose.
+
+The on-screen pose armatures are exported relative to the character (`frame: 'character'`, default), so the site's turntable rotation is not baked in; use `saveArmature({ frame: 'world' })` for the raw world placement.
 
 ### development
 

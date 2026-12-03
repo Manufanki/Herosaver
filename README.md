@@ -8,6 +8,9 @@ This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas)
 
 ## Usage
 
+Exports: STL, OBJ, and rigged GLB/glTF (`saveGlb()` / `saveGltf()`: skinned mesh + armature + skin weights, imports into Blender).
+
+
 Learn more about how to use this, [here](https://notnullgames.github.io/Herosaver/)
 
 ## todo
