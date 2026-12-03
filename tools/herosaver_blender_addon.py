@@ -36,7 +36,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 7, 0),
+    'version': (1, 7, 1),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -872,17 +872,18 @@ BONE_CATEGORIES = [
     ('Core', CORE_HUMAN.pattern, True),
     ('Toes', r'Toe[LR]_', False),
     ('Skirt', r'(?i)skrt|skirt', False),
-    ('Twist', r'(?i)twist', False),
+    ('Twist', r'(?i)twist', True),
     ('Fat', r'(?i)fat|belly|gut|waist', False),
     ('Muscle', r'(?i)muscle|muscularity|bicep|deltoid', False),
     ('Curves', r'(?i)curves|butt|booty|cup', False),
     ('Thickness', r'(?i)thickness', False),
     ('Shape', r'(?i)height|length|offset|posture|scale|build|slider|holding|hold|_bot_', False),
-    ('Face', r'(?i)eyeRig|faceBot|lid|jaw[LR]|brow|cheek|lip|mouth|nose', False),
-    ('Helmet', r'(?i)helm', False),
+    ('Face', r'(?i)eyeRig|faceBot|lid|jaw[LR]|brow|cheek|lip|mouth|nose', True),
+    ('Helmet', r'(?i)helm', True),
 ]
 CATEGORY_RE = [(n, re.compile(p), d) for n, p, d in BONE_CATEGORIES]
 CATEGORY_DEFAULT = {n: d for n, _, d in BONE_CATEGORIES}
+CATEGORY_DEFAULT['Other'] = True
 
 
 # body-shape helper categories only make sense for the human rig; on animals e.g. "wingL_offset" is the wing
