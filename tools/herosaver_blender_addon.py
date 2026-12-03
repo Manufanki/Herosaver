@@ -12,17 +12,18 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   - rigid parts (eyes, teeth, items on a hand or belt) are parented to their bone of the _TPose armature,
     so they follow it when you pose it.
 
-3D View > Sidebar (N) > Herosaver runs the same in five steps:
+3D View > Sidebar (N) > Herosaver runs the same in six steps:
   1. Import          - plain glTF import
   2. Clean           - merge vertices by distance, then triangles to quads (every mesh)
   3. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
                        their chain (the glTF importer leaves e.g. leg bones pointing sideways),
                        rigid parts on their bones
-  4. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
+  4. Remove Bones    - deletes bones by name from the _TPose and _Pose armatures (default: skirt 'skrt')
+  5. Bind            - every _TPose armature gets the meshes of its collection with automatic weights
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes; those meshes are
                        weighted to those bones only.
-  5. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
+  6. On-screen Pose  - poses every _TPose armature like its _Pose armature (T-Pose resets it)
 
 Older GLBs without Herosaver metadata are sorted by names and vertex groups instead.
 """
@@ -30,7 +31,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 3, 0),
+    'version': (1, 4, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -617,6 +618,91 @@ class HEROSAVER_OT_clean(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def remove_bones(context, arm, pattern):
+    """delete the bones of `arm` whose name matches `pattern`; their children move up to the next kept
+    ancestor, objects hanging on a deleted bone keep their place on that ancestor. Returns the count."""
+    rx = re.compile(pattern, re.I)
+    doomed = {b.name for b in arm.data.bones if rx.search(b.name)}
+    if not doomed:
+        return 0
+
+    def kept_ancestor(bone):
+        while bone is not None and bone.name in doomed:
+            bone = bone.parent
+        return bone.name if bone else None
+
+    moves = []
+    for o in arm.children:
+        if o.parent_type == 'BONE' and o.parent_bone in doomed:
+            moves.append((o, kept_ancestor(arm.data.bones[o.parent_bone]), o.matrix_world.copy()))
+    hidden = arm.hide_get() or arm.hide_viewport
+    arm.hide_set(False)
+    arm.hide_viewport = False
+    bpy.ops.object.select_all(action='DESELECT')
+    arm.select_set(True)
+    context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode='EDIT')
+    eb = arm.data.edit_bones
+    for name in doomed:
+        b = eb.get(name)
+        if b is None:
+            continue
+        parent = b.parent
+        while parent is not None and parent.name in doomed:
+            parent = parent.parent
+        for c in b.children:
+            c.parent = parent
+    for name in doomed:
+        b = eb.get(name)
+        if b is not None:
+            eb.remove(b)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for o, bone, world in moves:
+        if bone:
+            o.matrix_world = world
+            parent_to_bone(o, arm, bone)
+        else:
+            o.parent = None
+            o.matrix_world = world
+    # vertex groups of deleted bones on meshes bound to this armature
+    for o in context.scene.objects:
+        if o.type == 'MESH' and any(x.type == 'ARMATURE' and x.object == arm for x in o.modifiers):
+            for g in [g for g in o.vertex_groups if g.name in doomed]:
+                o.vertex_groups.remove(g)
+    if hidden:
+        arm.hide_set(True)
+    return len(doomed)
+
+
+class HEROSAVER_OT_remove_bones(bpy.types.Operator):
+    """Delete bones by name from every _TPose and _Pose armature (default: the skirt bones "skrt...")"""
+    bl_idname = 'herosaver.remove_bones'
+    bl_label = 'Remove Bones'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    pattern: StringProperty(name='Bone names', default='skrt',
+                            description='Regular expression (case-insensitive) matched against the bone names')
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        try:
+            re.compile(self.pattern)
+        except re.error as e:
+            self.report({'ERROR'}, f'Invalid pattern: {e}')
+            return {'CANCELLED'}
+        if not self.pattern:
+            return {'CANCELLED'}
+        total, arms = 0, 0
+        for o in list(context.scene.objects):
+            if armature_info(o):
+                n = remove_bones(context, o, self.pattern)
+                total += n
+                arms += bool(n)
+        self.report({'INFO'}, f'Herosaver: removed {total} bones from {arms} armature(s)')
+        return {'FINISHED'}
+
+
 class HEROSAVER_OT_import(bpy.types.Operator, ImportHelper):
     """Import a Herosaver GLB and sort it into collections"""
     bl_idname = 'import_scene.herosaver_glb'
@@ -735,9 +821,10 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         op.clean = False
         col.operator(HEROSAVER_OT_clean.bl_idname, text='2. Clean Meshes', icon='MOD_REMESH')
         col.operator(HEROSAVER_OT_organize.bl_idname, text='3. Sort into Collections', icon='OUTLINER_COLLECTION')
-        col.operator(HEROSAVER_OT_bind.bl_idname, text='4. Bind with Automatic Weights', icon='MOD_ARMATURE')
+        col.operator(HEROSAVER_OT_remove_bones.bl_idname, text='4. Remove Skirt Bones', icon='BONE_DATA')
+        col.operator(HEROSAVER_OT_bind.bl_idname, text='5. Bind with Automatic Weights', icon='MOD_ARMATURE')
         row = col.row(align=True)
-        row.operator(HEROSAVER_OT_pose.bl_idname, text='5. On-screen Pose', icon='ARMATURE_DATA')
+        row.operator(HEROSAVER_OT_pose.bl_idname, text='6. On-screen Pose', icon='ARMATURE_DATA')
         row.operator(HEROSAVER_OT_rest.bl_idname, icon='LOOP_BACK')
 
 
@@ -745,7 +832,7 @@ def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_PT_panel)
 
 
 def register():

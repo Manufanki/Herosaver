@@ -122,7 +122,8 @@ File > Import > Herosaver (.glb) imports a `saveGlb()` file and sorts it into on
 placeholders, and parents rigid parts (eyes, teeth, belt items) to their bone of the `_TPose` armature.
 The sidebar (N) tab "Herosaver" runs it step by step: 1. Import, 2. Clean Meshes (merge by distance, triangles to quads), 3. Sort into Collections (also points the `_TPose`
 bones along their chain, e.g. legs downwards, as Blender's glTF import leaves them sideways),
-4. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
+4. Remove Skirt Bones (deletes bones matching `skrt` from the `_TPose` and `_Pose` armatures; the pattern is adjustable),
+5. Bind with Automatic Weights (each `_TPose` armature gets the meshes of its collection, items go to the human,
 the base stays static; ear bones only deform the ear meshes of their side, teeth bones only the teeth of their row),
-5. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures; T-Pose resets them).
+6. On-screen Pose (poses the `_TPose` armatures like the `_Pose` armatures; T-Pose resets them).
 The meshes are sorted by collection, so move a mesh to another collection to bind it to another armature.
