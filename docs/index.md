@@ -62,6 +62,9 @@ Options:
 // armatures: also add every skeleton as extra armatures "<name>_TPose" and "<name>_Pose" (default true)
 g().then(() => saveGlb({ pose: 'bind', scale: 1 }))
 g().then(() => saveGlb({ armatures: false }))
+// rig: the merged helper armature "Armature" is only added when the weights are readable (not on Heroforge);
+// saveGlb({ rig: true }) forces it. Every mesh carries extras herosaver_group (human, items, baseplate,
+// canine, hawk, ...), herosaver_skeleton and, for rigid parts, herosaver_bone
 g().then(() => saveGlb({ pose: 'current' }))
 ```
 
@@ -110,3 +113,12 @@ g().then(() => saveJson())
 g().then(() => saveStl())
 ```
 
+
+## Blender addon
+
+`tools/herosaver_blender_addon.py`: install it via Edit > Preferences > Add-ons > Install from Disk.
+File > Import > Herosaver (.glb) imports a `saveGlb()` file and sorts it into one collection per part
+(human, items, baseplate and one per creature, e.g. canine, hawk), removes the merged helper armature and the
+placeholders, and parents rigid parts (eyes, teeth, belt items) to their bone of the `_TPose` armature.
+The sidebar (N) tab "Herosaver" does the same for an already imported file and switches the `_TPose`
+armatures between the T-pose and the on-screen pose.

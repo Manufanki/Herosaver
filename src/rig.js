@@ -111,6 +111,14 @@ const findAncestorBone = object => {
  *   frame: 'character' (default) - on-screen placement relative to the exported object
  *                                  (removes turntable rotation/offsets above it)
  *          'world'               - raw world placement
+ *   rig: true  - always add the merged armature ("Armature") and bind the meshes to it
+ *        false - plain meshes only (bind-pose placement), no merged armature
+ *        default: only when at least one mesh has readable skin weights
+ *
+ * every exported mesh gets glTF extras (custom properties in Blender):
+ *   herosaver_group    - 'human', an animal name ('canine', 'hawk', ...), 'items' or 'baseplate'
+ *   herosaver_skeleton - name of the skeleton the part belongs to
+ *   herosaver_bone     - for rigid parts: the bone it hangs on, then its ancestors, joined by '|'
  *
  * returns { scene, animations }
  */
@@ -127,8 +135,16 @@ export const buildRig = (object3d, options = {}) => {
 
   // bind pose of every bone of every skeleton in the scene (also skeletons whose weights we can't read)
   const globalBind = new Map()
+  const skeletonName = new Map() // skeleton -> name ("Skeleton human" -> "human")
+  const boneSkeleton = new Map() // bone -> skeleton name
   object3d.traverse(o => {
     if (!o.skeleton || !o.skeleton.bones) return
+    if (!skeletonName.has(o.skeleton)) {
+      const holder = o.skeleton.obj || o.parent
+      const name = holder && holder.name ? holder.name.replace(/^Skeleton\s*/i, '') : ''
+      skeletonName.set(o.skeleton, name)
+      o.skeleton.bones.forEach(b => { if (b && !boneSkeleton.has(b)) boneSkeleton.set(b, name) })
+    }
     o.skeleton.bones.forEach((bone, i) => {
       const inv = o.skeleton.boneInverses && o.skeleton.boneInverses[i]
       if (bone && inv && !globalBind.has(bone)) globalBind.set(bone, new Matrix4().getInverse(inv))
@@ -142,6 +158,39 @@ export const buildRig = (object3d, options = {}) => {
 
   const meshes = []
   object3d.traverseVisible(o => { if (o.isMesh) meshes.push(o) })
+  const keepRig = options.rig !== undefined
+    ? !!options.rig
+    : meshes.some(m => m.skeleton && m.geometry && m.geometry.attributes && getSkinAttributeNames(m.geometry).length)
+
+  // which character a part belongs to, from the scene structure only
+  const skeletonOfObject = obj => {
+    if (obj.skeleton && skeletonName.has(obj.skeleton)) return skeletonName.get(obj.skeleton)
+    let o = obj.parent
+    while (o) {
+      if (o.isBone && boneSkeleton.has(o)) return boneSkeleton.get(o)
+      if (o.skeleton && skeletonName.has(o.skeleton)) return skeletonName.get(o.skeleton)
+      o = o.parent
+    }
+    return ''
+  }
+  const partGroup = (name, skel) => {
+    if (/^base/i.test(name)) return 'baseplate'
+    if (/item/i.test(name)) return 'items'
+    return skel || 'other'
+  }
+  const cleanName = n => n.replace(/[[\]./:\s]/g, '_')
+  const meshNames = new Set()
+  const meshName = (mesh, mi) => {
+    // unnamed sub-parts (e.g. under bodyUpper) are named after their parent part
+    let base = mesh.name
+    if (!base && mesh.parent && mesh.parent.isMesh && mesh.parent.name) base = `${mesh.parent.name}_part`
+    base = cleanName(base || `mesh_${mi}`)
+    let n = base
+    let c = 1
+    while (meshNames.has(n)) n = `${base}_${c++}`
+    meshNames.add(n)
+    return n
+  }
 
   // collect every source bone + its bind world matrix (from the inverse bind matrices)
   const bindWorld = new Map() // sourceBone -> Matrix4
@@ -236,7 +285,7 @@ export const buildRig = (object3d, options = {}) => {
   scene.name = 'Hero'
   const armature = new Group()
   armature.name = 'Armature'
-  scene.add(armature)
+  if (keepRig) scene.add(armature)
 
   const usedNames = new Set()
   const uniqueName = (name, fallback) => {
@@ -361,7 +410,7 @@ export const buildRig = (object3d, options = {}) => {
     if (mirroredPose && pose === 'current') flipWinding(newGeometry)
 
     let newMesh
-    if (influences.length) {
+    if (influences.length && keepRig) {
       // keep all influences (sorted by weight), in sets of 4: JOINTS_0/WEIGHTS_0, JOINTS_1/WEIGHTS_1, ...
       let maxInfluences = 1
       influences = influences.map(list => {
@@ -393,13 +442,23 @@ export const buildRig = (object3d, options = {}) => {
       newGeometry.computeVertexNormals()
       newMesh = new Mesh(newGeometry, material)
     }
-    newMesh.name = mesh.name || `mesh_${mi}`
+    newMesh.name = meshName(mesh, mi)
+    const skel = skeletonOfObject(mesh)
+    const label = mesh.name || (mesh.parent && mesh.parent.isMesh ? mesh.parent.name : '') || ''
+    newMesh.userData.herosaver_group = partGroup(label, skel)
+    newMesh.userData.herosaver_skeleton = skel
+    if (rigidBone && !(mesh.isSkinnedMesh && mesh.skeleton)) {
+      // the bone it hangs on, then its ancestors (the armatures may leave out some bones)
+      const chain = []
+      for (let o = rigidBone; o && chain.length < 16; o = o.parent) if (o.isBone && o.name) chain.push(cleanName(o.name))
+      newMesh.userData.herosaver_bone = chain.join('|')
+    }
     scene.add(newMesh)
   })
 
   // in bind mode, store the on-screen pose as a one-frame animation so it is not lost
   const animations = []
-  if (pose === 'bind') {
+  if (pose === 'bind' && keepRig) {
     // pose world matrix that deforms the exported mesh like the site does: current * bind^-1 * exportRest
     const poseWorld = new Map(sourceBones.map(src => [src, scaled(
       cw(src)
