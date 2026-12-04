@@ -61,6 +61,7 @@ from mathutils import Matrix
 ARMATURE_RE = re.compile(r'^(.+)_(TPose|Pose)$')
 UNNAMED_RE = re.compile(r'^Armature_\d+$')
 BASE_RE = re.compile(r'^base', re.I)
+NO_SUBDIV_RE = re.compile(r'^baseRim', re.I)  # the base rim keeps its hard edges: no Subdivision before the merge
 ITEM_RE = re.compile(r'item', re.I)
 HUMAN = 'human'
 
@@ -1209,9 +1210,11 @@ class HEROSAVER_OT_rest(bpy.types.Operator):
 
 
 def non_manifold_edges(mesh):
+    """edges and vertices the Manifold solver refuses: an edge needs exactly two faces with matching winding
+    (is_contiguous, a flipped neighbour counts too), a vertex one closed fan (no bow-ties)"""
     bm = bmesh.new()
     bm.from_mesh(mesh)
-    count = sum(1 for e in bm.edges if not e.is_manifold)
+    count = sum(1 for e in bm.edges if not e.is_contiguous) + sum(1 for v in bm.verts if not v.is_manifold)
     bm.free()
     return count
 
@@ -1239,6 +1242,7 @@ def close_mesh(ob, thickness):
     bm.from_mesh(ob.data)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
     bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=0)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)  # consistent winding, the fill faces included
     bm.to_mesh(ob.data)
     bm.free()
     if not non_manifold_edges(ob.data):
@@ -1270,6 +1274,34 @@ def covers(result, bounds, tolerance=0.02):
     return all(lo[i] <= plo[i] + tolerance * size and hi[i] >= phi[i] - tolerance * size for i in range(3))
 
 
+def union_apply(context, target, parts_coll, solver, bounds):
+    """unite `target` with the meshes of `parts_coll` (Boolean union, applied). Returns an error or None;
+    on an error the modifier is removed again, so it doesn't stay behind and warn on every redraw"""
+    mod = target.modifiers.new('Herosaver Union', 'BOOLEAN')
+    mod.operation = 'UNION'
+    mod.operand_type = 'COLLECTION'
+    mod.collection = parts_coll
+    mod.solver = solver
+    name = mod.name
+    context.view_layer.update()
+    error = None
+    with context.temp_override(object=target, active_object=target, selected_objects=[target]):
+        try:
+            bpy.ops.object.modifier_apply(modifier=name)
+        except RuntimeError as e:
+            error = str(e).strip()
+    left = target.modifiers.get(name)
+    if left is not None:  # not applied (e.g. "Cannot execute, non-manifold inputs")
+        target.modifiers.remove(left)
+        return error or f'the {solver.title()} solver refused the parts'
+    if error is None and non_manifold_edges(target.data):
+        error = 'the result is not manifold'
+    if error is None and not covers(target, bounds):
+        # the solver can give up and return only the first mesh: keep the parts then, so nothing is lost
+        error = 'the result does not cover all parts'
+    return error
+
+
 def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', close=True, thickness=0.003,
                  subdivision=0):
     """Copy `sources` as they look now (armature and other modifiers applied) into a new collection, unite
@@ -1292,7 +1324,8 @@ def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', c
         copies.append(ob)
     if subdivision > 0:
         for ob in copies:
-            apply_modifier_copy(ob, 'SUBSURF', levels=subdivision, render_levels=subdivision)
+            if not NO_SUBDIV_RE.match(ob.name):
+                apply_modifier_copy(ob, 'SUBSURF', levels=subdivision, render_levels=subdivision)
     if close:
         for ob in copies:
             ob['herosaver_closed'] = close_mesh(ob, thickness)
@@ -1313,22 +1346,23 @@ def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', c
     error = None
     if len(copies) > 1:
         bounds = world_bounds(copies)
-        mod = target.modifiers.new('Herosaver Union', 'BOOLEAN')
-        mod.operation = 'UNION'
-        mod.operand_type = 'COLLECTION'
-        mod.collection = parts_coll
-        mod.solver = solver
-        context.view_layer.update()
-        with context.temp_override(object=target, active_object=target, selected_objects=[target]):
-            try:
-                bpy.ops.object.modifier_apply(modifier=mod.name)
-            except RuntimeError as e:
-                error = str(e).strip()
-        if error is None and non_manifold_edges(target.data):
-            error = 'the result is not manifold'
-        if error is None and not covers(target, bounds):
-            # the solver can give up and return only the first mesh: keep the parts then, so nothing is lost
-            error = 'the result does not cover all parts'
+        backup = target.data.copy()
+        # Manifold first; if it refuses the parts, the slower Exact solver (it copes with what Manifold rejects)
+        for s in [solver] + (['EXACT'] if solver == 'MANIFOLD' else []):
+            if s != solver:  # start the retry from the untouched target
+                old = target.data
+                target.data = backup.copy()
+                bpy.data.meshes.remove(old)
+            error = union_apply(context, target, parts_coll, s, bounds)
+            if error is None:
+                target['herosaver_solver'] = s
+                break
+        if error is None:
+            bpy.data.meshes.remove(backup)
+        else:  # keep the target as it was, next to its parts
+            old = target.data
+            target.data = backup
+            bpy.data.meshes.remove(old)
     if error is None:
         for ob in [o for o in copies if o is not target]:
             mesh = ob.data
@@ -1383,13 +1417,14 @@ class HEROSAVER_OT_merge(bpy.types.Operator):
         merged.select_set(True)
         context.view_layer.objects.active = merged
         msg = f'Herosaver: {parts} meshes united into "{merged.name}" ({len(merged.data.vertices)} vertices)'
+        if merged.get('herosaver_solver') == 'EXACT' and self.solver != 'EXACT':
+            msg += ' with the Exact solver (Manifold refused the parts)'
         if left_out:
             self.report({'WARNING'}, msg + f'; {len(left_out)} open mesh(es) kept apart next to it: '
                                            + ', '.join(o.name for o in left_out))
         else:
             self.report({'INFO'}, msg)
         return {'FINISHED'}
-
 
 def one_click(context, filepath, subdivision=0):
     """Import a Herosaver GLB and run every step on it (clean, sort, sort bones, bind, on-screen pose, merge).
@@ -1402,7 +1437,7 @@ def one_click(context, filepath, subdivision=0):
     if 'FINISHED' not in bpy.ops.import_scene.gltf(filepath=filepath):
         return None, 'glTF import failed'
     new = [o for o in bpy.data.objects if o not in before]
-    clean_meshes(cleanable_meshes(context, new), remove_env_cube=False)
+    clean_meshes(cleanable_meshes(context, new), remove_env_cube=True)
     title = os.path.splitext(os.path.basename(filepath))[0]
     organize(context, new, title)
     new = [o for o in bpy.data.objects if o not in before]
@@ -1440,12 +1475,13 @@ def one_click(context, filepath, subdivision=0):
                 c.children.unlink(coll)
         context.scene.collection.children.link(coll)
     msg = f'{parts} meshes united into "{merged.name}" ({len(merged.data.vertices)} vertices)'
+    if merged.get('herosaver_solver') == 'EXACT':
+        msg += ' with the Exact solver (Manifold refused the parts)'
     if error:
         msg = f'union failed ({error}); the posed copies are kept in "{coll.name}"'
     elif left_out:
         msg += f'; {len(left_out)} open mesh(es) kept apart: ' + ', '.join(o.name for o in left_out)
     return merged, msg
-
 
 class HEROSAVER_OT_one_click(bpy.types.Operator, ImportHelper):
     """Import a Herosaver GLB and run all steps on it: clean, sort, sort bones, bind, on-screen pose and merge.
