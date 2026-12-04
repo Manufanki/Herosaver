@@ -40,6 +40,7 @@ What `saveGlb()` contains:
 - every visible part as its own named mesh, in bind pose (T/A-pose), with metadata for the addon (`herosaver_group`: human, items, baseplate, canine, hawk, ...)
 - every skeleton twice: `<name>_TPose` (bind pose) and `<name>_Pose` (the pose you see on screen), only the bones that move geometry; the ~950 face-cage bones are left out
 - the site's own skin weights are **not** exported; the addon creates new weights in Blender
+- a mirrored companion (e.g. a hawk on the other arm) keeps its mirroring: the removed bone scale is stored as `herosaver_scale` and the addon's pose step puts it back
 
 Useful options (see the [docs](docs/index.md) for all):
 
@@ -65,8 +66,9 @@ The sidebar runs the workflow step by step (every step can be undone with `Ctrl+
 | **2. Clean Meshes** | merges vertices by distance, then turns triangles into quads (adjust distance / angles in the operator panel) |
 | **3. Sort into Collections** | one collection per part: `human`, `items`, `baseplate` and one per creature (`canine`, `hawk`, ... named after their armatures); removes the helper armature and placeholders; points the `_TPose` bones along their chain (legs downwards); parents rigid parts (eyes, animal teeth, belt items) to their bone |
 | **4. Sort Bones** | puts every bone into a bone collection (Core, Ears, Teeth, Eyes, Attach, Twist, Face, Helmet, Skirt, Fat, Muscle, Curves, Thickness, Shape, Toes, Other). Each gets a checkbox: unchecked = hidden and not deforming. Nothing is deleted |
-| **5. Bind with Automatic Weights** | each `_TPose` armature gets the meshes of its collection (items go to the human, the base stays static). Ear bones only deform ear meshes, teeth bones only teeth; weight that leaks to the other side of the body is removed; held weapons and wings follow their bone rigidly |
+| **5. Bind with Automatic Weights** | each `_TPose` armature gets the meshes of its collection (items go to the human, the base stays static). Ear bones only deform ear meshes, teeth bones only teeth, wing bones only wings (not e.g. `hawkBody`); weight that leaks to the other side of the body is removed; held weapons and wings follow their bone rigidly |
 | **6. On-screen Pose** | poses the `_TPose` armatures like the `_Pose` armatures (pose mode only, keyed into `<armature>_OnScreenPose`); the rest pose stays the T-pose |
+| **7. Merge into One Mesh** | copies every visible mesh (or only the selected ones) as it looks now, armature applied, into a new collection `Herosaver_Merged` and unites them into one manifold mesh (Boolean union, Manifold solver); open parts are closed first (holes filled, open sheets get a thin thickness, the rest a voxel remesh) and the helper copies are deleted. The originals stay untouched |
 | **Rest / Pose** | switches between T-pose and pose without changing anything |
 
 Default bone selection in step 4: Ears, Teeth, Eyes, Attach, Core, Twist, Face, Helmet and Other on; Skirt, Fat, Muscle, Curves, Thickness, Shape and Toes off. After changing checkboxes, run step 5 again with **Rebind** enabled (operator panel, bottom left).
