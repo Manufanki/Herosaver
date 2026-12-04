@@ -12,7 +12,9 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
   - rigid parts (eyes, teeth, items on a hand or belt) are parented to their bone of the _TPose armature,
     so they follow it when you pose it.
 
-3D View > Sidebar (N) > Herosaver runs the same in seven steps:
+3D View > Sidebar (N) > Herosaver: "One Click Solution" imports a GLB and runs all seven steps, then deletes
+everything the import created except the merged mesh ("Subdivision" next to it: Subdivision Surface level of
+every mesh before the merge). Or run the steps one by one:
   1. Import          - plain glTF import
   2. Clean           - merge vertices by distance, then triangles to quads (every mesh)
   3. Sort            - collections, merged armature and placeholders removed, _TPose bones pointed along
@@ -26,7 +28,8 @@ File > Import > Herosaver (.glb) imports a GLB made with Herosaver's saveGlb() a
                        items follow one bone rigidly (a held weapon: the hand's attach bone)
                        (the 'items' collection goes to the human). Ear bones only deform ear meshes
                        (left/right matched), teeth bones only deform teeth meshes, wing bones only
-                       wing meshes (left/right matched); those meshes are weighted to those bones only.
+                       wing meshes (left/right matched), tail bones only tail meshes, saddle bones only
+                       the saddle; those meshes are weighted to those bones only.
   6. On-screen Pose  - poses every _TPose armature like its _Pose armature, in pose mode only (keyed);
                        the rest pose stays the T-pose. "Rest / Pose" switches between them
   7. Merge           - copies every visible mesh as it looks now (armature applied) into a new collection
@@ -39,7 +42,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 9, 0),
+    'version': (1, 11, 0),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -51,13 +54,14 @@ import re
 
 import bmesh
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix
 
 ARMATURE_RE = re.compile(r'^(.+)_(TPose|Pose)$')
 UNNAMED_RE = re.compile(r'^Armature_\d+$')
 BASE_RE = re.compile(r'^base', re.I)
+NO_SUBDIV_RE = re.compile(r'^baseRim', re.I)  # the base rim keeps its hard edges: no Subdivision before the merge
 ITEM_RE = re.compile(r'item', re.I)
 HUMAN = 'human'
 
@@ -395,17 +399,24 @@ def organize(context, objects, title, remove_rig=True, remove_placeholders=True,
 EAR_BONE_RE = re.compile(r'(?:^|_)ear[LR]?_|Ear')
 TEETH_RE = re.compile(r'teeth|tooth', re.I)
 WING_RE = re.compile(r'wing', re.I)
+TAIL_RE = re.compile(r'(?:^|_)tail|Tail')
+SADDLE_RE = re.compile(r'saddle', re.I)
 SIDE_RE = re.compile(r'(?:[eE]ar(?:Lower|Upper)?|[wW]ing)([LR])')
 
 
 def special_kind(name):
-    """'ear' / 'teeth' / 'wing' for ear, teeth and wing bones or meshes, else None"""
+    """'ear' / 'teeth' / 'wing' / 'tail' / 'saddle' for those bones or meshes, else None: such bones only
+    deform meshes of the same kind, and such meshes are only weighted to those bones"""
     if TEETH_RE.search(name):
         return 'teeth'
     if EAR_BONE_RE.search(name):
         return 'ear'
     if WING_RE.search(name):
         return 'wing'
+    if TAIL_RE.search(name):
+        return 'tail'
+    if SADDLE_RE.search(name):
+        return 'saddle'
     return None
 
 
@@ -567,7 +578,7 @@ def make_rigid(mesh):
 
 
 def bind_armature(context, arm, meshes, rebind=False, items=()):
-    """automatic weights for one armature; ear/teeth/wing bones only for ear/teeth/wing meshes"""
+    """automatic weights for one armature; ear/teeth/wing/tail/saddle bones only for ear/teeth/wing/tail/saddle meshes"""
     report = {'bound': 0, 'special': 0, 'fallback': []}
     meshes = [m for m in meshes if m.type == 'MESH' and not (m.parent and m.parent_type == 'BONE')]
     if not rebind:
@@ -644,7 +655,7 @@ def bind_armature(context, arm, meshes, rebind=False, items=()):
         report['special'] = len(special_meshes)
     finally:
         for b in arm.data.bones:
-            # every exported deform bone deforms again; the vertex groups keep ear/teeth/wing bones on their meshes
+            # every exported deform bone deforms again; the vertex groups keep ear/teeth/wing/tail/saddle bones on their meshes
             b.use_deform = b.name in deform if b.name in original else b.use_deform
         arm.data.pose_position = pose_position
         for o in hidden:
@@ -686,7 +697,7 @@ def bind_targets(context):
 
 class HEROSAVER_OT_bind(bpy.types.Operator):
     """Parent the meshes of each creature's collection to its _TPose armature with automatic weights.
-Ear, teeth and wing bones only deform the ear, teeth and wing meshes"""
+Ear, teeth, wing, tail and saddle bones only deform their own meshes"""
     bl_idname = 'herosaver.bind'
     bl_label = 'Bind with Automatic Weights'
     bl_options = {'REGISTER', 'UNDO'}
@@ -710,7 +721,7 @@ Ear, teeth and wing bones only deform the ear, teeth and wing meshes"""
             special += r['special']
             fallback += r['fallback']
             print(f'[herosaver] {arm.name}: {r}')
-        msg = f'Herosaver: bound {total} meshes ({special} ear/teeth/wing) to {len(targets)} armature(s)'
+        msg = f'Herosaver: bound {total} meshes ({special} ear/teeth/wing/tail/saddle) to {len(targets)} armature(s)'
         if fallback:
             msg += f'; nearest-bone weights for {", ".join(fallback)} (bone heat failed)'
         self.report({'WARNING'} if fallback else {'INFO'}, msg)
@@ -1018,6 +1029,38 @@ class HerosaverCategory(bpy.types.PropertyGroup):
     count: bpy.props.IntProperty()
 
 
+def sort_bones(context, arms):
+    """sort the bones of `arms` into bone collections and refresh the panel checkboxes; returns the checkbox items"""
+    order = [n for n, _, _ in BONE_CATEGORIES] + ['Other']
+    counts = {}
+    for arm in arms:
+        colls = arm.data.collections
+        human = any(b.name.startswith('main_COG') for b in arm.data.bones)
+        for b in arm.data.bones:
+            cat = bone_category(b.name, human)
+            for c in list(b.collections):
+                c.unassign(b)
+            coll = colls.get(cat) or colls.new(cat)
+            coll.assign(b)
+            if armature_info(arm)[1] == 'TPose':
+                counts[cat] = counts.get(cat, 0) + 1
+        for c in list(colls):
+            if not c.bones and c.name not in order:
+                colls.remove(c)
+    items = context.scene.herosaver_categories
+    previous = {i.name: i.enabled for i in items}
+    items.clear()
+    for cat in order:
+        if cat not in counts:
+            continue
+        item = items.add()
+        item.name = cat
+        item.count = counts[cat]
+        item['enabled'] = previous.get(cat, CATEGORY_DEFAULT.get(cat, False))  # no update storm
+        apply_category(context, cat, item.enabled)
+    return items
+
+
 class HEROSAVER_OT_sort_bones(bpy.types.Operator):
     """Sort the bones of every _TPose / _Pose armature into bone collections (Core, Skirt, Fat, Muscle, ...).
 Nothing is deleted; unchecked collections are hidden and don't deform"""
@@ -1032,35 +1075,9 @@ Nothing is deleted; unchecked collections are hidden and don't deform"""
         if not arms:
             self.report({'ERROR'}, 'No "<name>_TPose" / "<name>_Pose" armature found. Import and sort first')
             return {'CANCELLED'}
-        order = [n for n, _, _ in BONE_CATEGORIES] + ['Other']
-        counts = {}
-        for arm in arms:
-            colls = arm.data.collections
-            human = any(b.name.startswith('main_COG') for b in arm.data.bones)
-            for b in arm.data.bones:
-                cat = bone_category(b.name, human)
-                for c in list(b.collections):
-                    c.unassign(b)
-                coll = colls.get(cat) or colls.new(cat)
-                coll.assign(b)
-                if armature_info(arm)[1] == 'TPose':
-                    counts[cat] = counts.get(cat, 0) + 1
-            for c in list(colls):
-                if not c.bones and c.name not in order:
-                    colls.remove(c)
-        items = context.scene.herosaver_categories
-        previous = {i.name: i.enabled for i in items}
-        items.clear()
-        for cat in order:
-            if cat not in counts:
-                continue
-            item = items.add()
-            item.name = cat
-            item.count = counts[cat]
-            item['enabled'] = previous.get(cat, CATEGORY_DEFAULT.get(cat, False))  # no update storm
-            apply_category(context, cat, item.enabled)
+        items = sort_bones(context, arms)
         off = sum(i.count for i in items if not i.enabled)
-        self.report({'INFO'}, f'Herosaver: {sum(counts.values())} bones in {len(items)} collections, '
+        self.report({'INFO'}, f'Herosaver: {sum(i.count for i in items)} bones in {len(items)} collections, '
                               f'{off} hidden and non-deforming')
         return {'FINISHED'}
 
@@ -1193,9 +1210,11 @@ class HEROSAVER_OT_rest(bpy.types.Operator):
 
 
 def non_manifold_edges(mesh):
+    """edges and vertices the Manifold solver refuses: an edge needs exactly two faces with matching winding
+    (is_contiguous, a flipped neighbour counts too), a vertex one closed fan (no bow-ties)"""
     bm = bmesh.new()
     bm.from_mesh(mesh)
-    count = sum(1 for e in bm.edges if not e.is_manifold)
+    count = sum(1 for e in bm.edges if not e.is_contiguous) + sum(1 for v in bm.verts if not v.is_manifold)
     bm.free()
     return count
 
@@ -1223,6 +1242,7 @@ def close_mesh(ob, thickness):
     bm.from_mesh(ob.data)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
     bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=0)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)  # consistent winding, the fill faces included
     bm.to_mesh(ob.data)
     bm.free()
     if not non_manifold_edges(ob.data):
@@ -1240,7 +1260,50 @@ def close_mesh(ob, thickness):
     return 'remeshed' if ob.data.vertices and not non_manifold_edges(ob.data) else 'open'
 
 
-def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', close=True, thickness=0.003):
+def world_bounds(obs):
+    pts = [o.matrix_world @ v.co for o in obs for v in o.data.vertices]
+    return [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+
+
+def covers(result, bounds, tolerance=0.02):
+    """True if the bounding box of `result` reaches (almost) every side of `bounds` (the box of all parts)"""
+    if not result.data.vertices:
+        return False
+    (lo, hi), (plo, phi) = world_bounds([result]), bounds
+    size = max(phi[i] - plo[i] for i in range(3)) or 1.0
+    return all(lo[i] <= plo[i] + tolerance * size and hi[i] >= phi[i] - tolerance * size for i in range(3))
+
+
+def union_apply(context, target, parts_coll, solver, bounds):
+    """unite `target` with the meshes of `parts_coll` (Boolean union, applied). Returns an error or None;
+    on an error the modifier is removed again, so it doesn't stay behind and warn on every redraw"""
+    mod = target.modifiers.new('Herosaver Union', 'BOOLEAN')
+    mod.operation = 'UNION'
+    mod.operand_type = 'COLLECTION'
+    mod.collection = parts_coll
+    mod.solver = solver
+    name = mod.name
+    context.view_layer.update()
+    error = None
+    with context.temp_override(object=target, active_object=target, selected_objects=[target]):
+        try:
+            bpy.ops.object.modifier_apply(modifier=name)
+        except RuntimeError as e:
+            error = str(e).strip()
+    left = target.modifiers.get(name)
+    if left is not None:  # not applied (e.g. "Cannot execute, non-manifold inputs")
+        target.modifiers.remove(left)
+        return error or f'the {solver.title()} solver refused the parts'
+    if error is None and non_manifold_edges(target.data):
+        error = 'the result is not manifold'
+    if error is None and not covers(target, bounds):
+        # the solver can give up and return only the first mesh: keep the parts then, so nothing is lost
+        error = 'the result does not cover all parts'
+    return error
+
+
+def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', close=True, thickness=0.003,
+                 subdivision=0):
     """Copy `sources` as they look now (armature and other modifiers applied) into a new collection, unite
     the copies with one Boolean (union) modifier and apply it. The originals stay untouched.
     Returns (merged object, number of parts, error or None)."""
@@ -1259,6 +1322,10 @@ def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', c
         ob = bpy.data.objects.new(base_name(src) + '_posed', mesh)
         parts_coll.objects.link(ob)
         copies.append(ob)
+    if subdivision > 0:
+        for ob in copies:
+            if not NO_SUBDIV_RE.match(ob.name):
+                apply_modifier_copy(ob, 'SUBSURF', levels=subdivision, render_levels=subdivision)
     if close:
         for ob in copies:
             ob['herosaver_closed'] = close_mesh(ob, thickness)
@@ -1278,17 +1345,24 @@ def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', c
     target.name = name
     error = None
     if len(copies) > 1:
-        mod = target.modifiers.new('Herosaver Union', 'BOOLEAN')
-        mod.operation = 'UNION'
-        mod.operand_type = 'COLLECTION'
-        mod.collection = parts_coll
-        mod.solver = solver
-        context.view_layer.update()
-        with context.temp_override(object=target, active_object=target, selected_objects=[target]):
-            try:
-                bpy.ops.object.modifier_apply(modifier=mod.name)
-            except RuntimeError as e:
-                error = str(e).strip()
+        bounds = world_bounds(copies)
+        backup = target.data.copy()
+        # Manifold first; if it refuses the parts, the slower Exact solver (it copes with what Manifold rejects)
+        for s in [solver] + (['EXACT'] if solver == 'MANIFOLD' else []):
+            if s != solver:  # start the retry from the untouched target
+                old = target.data
+                target.data = backup.copy()
+                bpy.data.meshes.remove(old)
+            error = union_apply(context, target, parts_coll, s, bounds)
+            if error is None:
+                target['herosaver_solver'] = s
+                break
+        if error is None:
+            bpy.data.meshes.remove(backup)
+        else:  # keep the target as it was, next to its parts
+            old = target.data
+            target.data = backup
+            bpy.data.meshes.remove(old)
     if error is None:
         for ob in [o for o in copies if o is not target]:
             mesh = ob.data
@@ -1296,8 +1370,6 @@ def merge_meshes(context, sources, solver='MANIFOLD', name='Herosaver_Merged', c
             if mesh.users == 0:
                 bpy.data.meshes.remove(mesh)
         bpy.data.collections.remove(parts_coll)
-    if error is None and len(copies) > 1 and non_manifold_edges(target.data):
-        error = 'the result is not manifold'
     return target, len(copies), error, left_out
 
 
@@ -1313,6 +1385,8 @@ class HEROSAVER_OT_merge(bpy.types.Operator):
     close: BoolProperty(name='Close open meshes', default=True,
                         description='Fill holes and give open sheets (hair cards, cloth) a thin thickness first: '
                                     'the Manifold solver ignores meshes that are not closed')
+    subdivision: IntProperty(name='Subdivision', default=0, min=0, max=4,
+                             description='Subdivision Surface level given to every mesh before the union')
     thickness: FloatProperty(name='Sheet thickness', default=0.003, min=1e-5, soft_max=0.05, precision=4,
                              description='Thickness given to open sheets (and voxel size for parts that need a remesh)')
     solver: EnumProperty(name='Solver', default='MANIFOLD',
@@ -1329,7 +1403,8 @@ class HEROSAVER_OT_merge(bpy.types.Operator):
         if not sources:
             self.report({'WARNING'}, 'Herosaver: no visible meshes to merge')
             return {'CANCELLED'}
-        merged, parts, error, left_out = merge_meshes(context, sources, self.solver, close=self.close, thickness=self.thickness)
+        merged, parts, error, left_out = merge_meshes(context, sources, self.solver, close=self.close, thickness=self.thickness,
+                                                       subdivision=self.subdivision)
         if merged is None:
             self.report({'WARNING'}, f'Herosaver: {error}')
             return {'CANCELLED'}
@@ -1342,11 +1417,94 @@ class HEROSAVER_OT_merge(bpy.types.Operator):
         merged.select_set(True)
         context.view_layer.objects.active = merged
         msg = f'Herosaver: {parts} meshes united into "{merged.name}" ({len(merged.data.vertices)} vertices)'
+        if merged.get('herosaver_solver') == 'EXACT' and self.solver != 'EXACT':
+            msg += ' with the Exact solver (Manifold refused the parts)'
         if left_out:
             self.report({'WARNING'}, msg + f'; {len(left_out)} open mesh(es) kept apart next to it: '
                                            + ', '.join(o.name for o in left_out))
         else:
             self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+def one_click(context, filepath, subdivision=0):
+    """Import a Herosaver GLB and run every step on it (clean, sort, sort bones, bind, on-screen pose, merge).
+    Only the merged mesh is kept; everything the import created is deleted. Returns (merged, report)"""
+    before = set(bpy.data.objects)
+    colls_before = set(bpy.data.collections)
+    arms_before = set(bpy.data.armatures)
+    meshes_before = set(bpy.data.meshes)
+    actions_before = set(bpy.data.actions)
+    if 'FINISHED' not in bpy.ops.import_scene.gltf(filepath=filepath):
+        return None, 'glTF import failed'
+    new = [o for o in bpy.data.objects if o not in before]
+    clean_meshes(cleanable_meshes(context, new), remove_env_cube=True)
+    title = os.path.splitext(os.path.basename(filepath))[0]
+    organize(context, new, title)
+    new = [o for o in bpy.data.objects if o not in before]
+    arms = [o for o in new if armature_info(o)]
+    if arms:
+        sort_bones(context, arms)
+    for arm, meshes in bind_targets(context):
+        if arm in new:
+            bind_armature(context, arm, [m for m in meshes if m in new], False, item_meshes)
+    pairs = [(t, p) for t, p in tpose_pairs(context) if t in new]
+    for tpose, pose in pairs:
+        tpose.data.pose_position = 'POSE'
+        pose_like(tpose, pose)
+    context.view_layer.update()
+    sources = [o for o in new if o.type == 'MESH' and o.visible_get()]
+    merged, parts, error, left_out = merge_meshes(context, sources, 'MANIFOLD', name=f'{title}_Herosaver_Merged',
+                                                  subdivision=subdivision)
+    if merged is None:
+        return None, error
+    keep = {merged, *left_out, *merged.users_collection[0].all_objects}  # on a failed union also the posed parts
+    for o in [o for o in bpy.data.objects if o not in before and o not in keep]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for c in [c for c in bpy.data.collections if c not in colls_before]:
+        if not c.all_objects or not any(o in keep for o in c.all_objects):
+            bpy.data.collections.remove(c)
+    for block, old in ((bpy.data.meshes, meshes_before), (bpy.data.armatures, arms_before),
+                       (bpy.data.actions, actions_before)):
+        for d in [d for d in block if d not in old and d.users == 0]:
+            block.remove(d)
+    # the merged mesh's collection straight under the scene
+    coll = merged.users_collection[0]
+    if coll.name not in context.scene.collection.children:
+        for c in bpy.data.collections:
+            if coll.name in c.children:
+                c.children.unlink(coll)
+        context.scene.collection.children.link(coll)
+    msg = f'{parts} meshes united into "{merged.name}" ({len(merged.data.vertices)} vertices)'
+    if merged.get('herosaver_solver') == 'EXACT':
+        msg += ' with the Exact solver (Manifold refused the parts)'
+    if error:
+        msg = f'union failed ({error}); the posed copies are kept in "{coll.name}"'
+    elif left_out:
+        msg += f'; {len(left_out)} open mesh(es) kept apart: ' + ', '.join(o.name for o in left_out)
+    return merged, msg
+
+class HEROSAVER_OT_one_click(bpy.types.Operator, ImportHelper):
+    """Import a Herosaver GLB and run all steps on it: clean, sort, sort bones, bind, on-screen pose and merge.
+Only the merged mesh is left, every other mesh and armature of the import is deleted"""
+    bl_idname = 'herosaver.one_click'
+    bl_label = 'One Click Solution'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = '.glb'
+    filter_glob: StringProperty(default='*.glb;*.gltf', options={'HIDDEN'})
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        merged, msg = one_click(context, self.filepath, context.scene.herosaver_subdivision)
+        if merged is None:
+            self.report({'ERROR'}, f'Herosaver: {msg}')
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        merged.select_set(True)
+        context.view_layer.objects.active = merged
+        self.report({'WARNING'} if 'failed' in msg or 'apart' in msg else {'INFO'}, f'Herosaver: {msg}')
         return {'FINISHED'}
 
 
@@ -1357,6 +1515,10 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
     bl_category = 'Herosaver'
 
     def draw(self, context):
+        row = self.layout.row(align=True)
+        row.operator(HEROSAVER_OT_one_click.bl_idname, text='One Click Solution', icon='PLAY')
+        row.prop(context.scene, 'herosaver_subdivision', text='Subdivision')
+        self.layout.separator()
         col = self.layout.column(align=True)
         op = col.operator(HEROSAVER_OT_import.bl_idname, text='1. Import GLB', icon='IMPORT')
         op.organize = False
@@ -1374,14 +1536,15 @@ class HEROSAVER_PT_panel(bpy.types.Panel):
         row = col.row(align=True)
         row.operator(HEROSAVER_OT_pose.bl_idname, text='6. On-screen Pose', icon='ARMATURE_DATA')
         row.operator(HEROSAVER_OT_rest.bl_idname, icon='POSE_HLT')
-        col.operator(HEROSAVER_OT_merge.bl_idname, text='7. Merge into One Mesh', icon='MOD_BOOLEAN')
+        op = col.operator(HEROSAVER_OT_merge.bl_idname, text='7. Merge into One Mesh', icon='MOD_BOOLEAN')
+        op.subdivision = context.scene.herosaver_subdivision
 
 
 def menu_import(self, context):
     self.layout.operator(HEROSAVER_OT_import.bl_idname, text='Herosaver (.glb)')
 
 
-classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HerosaverCategory, HEROSAVER_OT_sort_bones, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_OT_merge, HEROSAVER_PT_panel)
+classes = (HEROSAVER_OT_import, HEROSAVER_OT_clean, HEROSAVER_OT_organize, HEROSAVER_OT_remove_bones, HerosaverCategory, HEROSAVER_OT_sort_bones, HEROSAVER_OT_bind, HEROSAVER_OT_pose, HEROSAVER_OT_rest, HEROSAVER_OT_merge, HEROSAVER_OT_one_click, HEROSAVER_PT_panel)
 
 
 def register():
@@ -1389,11 +1552,15 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     bpy.types.Scene.herosaver_categories = bpy.props.CollectionProperty(type=HerosaverCategory)
+    bpy.types.Scene.herosaver_subdivision = IntProperty(
+        name='Subdivision', default=0, min=0, max=4,
+        description='Subdivision Surface level of every mesh before they are merged into one (One Click and step 7)')
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     del bpy.types.Scene.herosaver_categories
+    del bpy.types.Scene.herosaver_subdivision
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 
