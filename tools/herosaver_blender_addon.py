@@ -717,16 +717,80 @@ Ear, teeth and wing bones only deform the ear, teeth and wing meshes"""
         return {'FINISHED'}
 
 
-def clean_meshes(meshes, merge_distance=0.0001, quads=True, face_angle=40.0, shape_angle=40.0):
-    """merge vertices by distance, then join triangles to quads; returns (vertices removed, faces before, after)"""
+def strip_environment_cube(bm, matrix_world, scale_ratio_threshold=3.0, corner_tol_ratio=0.02):
+    """If `bm` represents a gigantic environment cube, delete only its 8 corner vertices
+    and keep all other vertices/geometry intact. Returns number of vertices removed."""
+    from mathutils import Vector
+
+    if len(bm.verts) < 8:
+        return 0
+
+    world_coords = [matrix_world @ v.co for v in bm.verts]
+    mins = [min(p[i] for p in world_coords) for i in range(3)]
+    maxs = [max(p[i] for p in world_coords) for i in range(3)]
+    extents = [maxs[i] - mins[i] for i in range(3)]
+    max_extent = max(extents)
+    if max_extent <= 0.0:
+        return 0
+
+    corners = [
+        Vector((x, y, z))
+        for x in (mins[0], maxs[0])
+        for y in (mins[1], maxs[1])
+        for z in (mins[2], maxs[2])
+    ]
+
+    tol = max_extent * corner_tol_ratio
+    cube_verts = set()
+    for corner in corners:
+        best_v = None
+        best_dist = tol
+        for v, wco in zip(bm.verts, world_coords):
+            d = (wco - corner).length
+            if d <= best_dist:
+                best_dist = d
+                best_v = v
+        if best_v is not None:
+            cube_verts.add(best_v)
+
+    # A cube spans all 8 corners of its bounding box
+    if len(cube_verts) < 8:
+        return 0
+
+    before_count = len(bm.verts)
+    bmesh.ops.delete(bm, geom=list(cube_verts), context='VERTS')
+    return before_count - len(bm.verts)
+
+def clean_meshes(meshes, merge_distance=0.0001, quads=True, face_angle=40.0, shape_angle=40.0, remove_env_cube=True):
+    """Remove environment cube corner vertices (if present), merge vertices by distance,
+    then join triangles to quads; returns (vertices removed, faces before, after)"""
     import bmesh
     from math import radians
+    from mathutils import Vector
+
+    env_target = None
+    if remove_env_cube and len(meshes) > 1:
+        def max_dim(m):
+            bb = [m.matrix_world @ Vector(m.bound_box[i]) for i in range(8)]
+            return max(
+                max(p[axis] for p in bb) - min(p[axis] for p in bb)
+                for axis in range(3)
+            )
+
+        ranked = sorted(meshes, key=max_dim, reverse=True)
+        biggest_dim = max_dim(ranked[0])
+        second_dim = max_dim(ranked[1])
+        if second_dim <= 0.0 or biggest_dim >= 3.0 * second_dim:
+            env_target = ranked[0]
+
     removed = before = after = 0
     for m in meshes:
         bm = bmesh.new()
         bm.from_mesh(m.data)
         verts = len(bm.verts)
         before += len(bm.faces)
+        if m is env_target:
+            strip_environment_cube(bm, m.matrix_world)
         # merging first connects the triangles, so the quad pass can join across former seams
         if merge_distance > 0:
             bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=merge_distance)
@@ -754,7 +818,6 @@ def cleanable_meshes(context, objects):
         result.append(o)
     return result
 
-
 class HEROSAVER_OT_clean(bpy.types.Operator):
     """Merge vertices by distance and turn triangles into quads on every mesh (selected ones, or all if none are selected)"""
     bl_idname = 'herosaver.clean'
@@ -767,12 +830,16 @@ class HEROSAVER_OT_clean(bpy.types.Operator):
                               description='Only join triangles whose normals differ less (degrees)')
     shape_angle: FloatProperty(name='Max Shape Angle', default=40.0, min=0.0, max=180.0,
                                description='Only join triangles that give a reasonably square quad (degrees)')
+    remove_env_cube: BoolProperty(name='Remove Environment Cube', default=True,
+                                  description='Delete only the 8 corner vertices of a gigantic environment cube on the largest mesh')
 
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         meshes = cleanable_meshes(context, list(context.selected_objects) or list(context.scene.objects))
-        removed, before, after = clean_meshes(meshes, self.merge_distance, self.quads, self.face_angle, self.shape_angle)
+        removed, before, after = clean_meshes(
+            meshes, self.merge_distance, self.quads, self.face_angle, self.shape_angle, self.remove_env_cube
+        )
         self.report({'INFO'}, f'Herosaver: {len(meshes)} meshes, {removed} vertices merged, faces {before} -> {after}')
         return {'FINISHED'}
 
