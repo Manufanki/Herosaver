@@ -58,6 +58,8 @@ g().then(() => saveArmature({ bones: 'all' }))      // every bone, not only defo
 
 ## 3. Use the addon
 
+**One Click Solution** (top of the sidebar) picks a GLB and runs every step below on it, then deletes everything the import created except the merged mesh. The **Subdivision** field next to it sets the Subdivision Surface level of every mesh before the merge (also used by step 7). It doesn't run the environment-cube removal of step 2.
+
 The sidebar runs the workflow step by step (every step can be undone with `Ctrl+Z`):
 
 | Step | What it does |
