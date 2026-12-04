@@ -40,6 +40,7 @@ What `saveGlb()` contains:
 - every visible part as its own named mesh, in bind pose (T/A-pose), with metadata for the addon (`herosaver_group`: human, items, baseplate, canine, hawk, ...)
 - every skeleton twice: `<name>_TPose` (bind pose) and `<name>_Pose` (the pose you see on screen), only the bones that move geometry; the ~950 face-cage bones are left out
 - the site's own skin weights are **not** exported; the addon creates new weights in Blender
+- a mirrored companion (e.g. a hawk on the other arm) keeps its mirroring: the removed bone scale is stored as `herosaver_scale` and the addon's pose step puts it back
 
 Useful options (see the [docs](docs/index.md) for all):
 

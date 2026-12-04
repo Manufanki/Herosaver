@@ -36,7 +36,7 @@ Older GLBs without Herosaver metadata are sorted by names and vertex groups inst
 bl_info = {
     'name': 'Herosaver Importer',
     'author': 'Herosaver',
-    'version': (1, 8, 0),
+    'version': (1, 8, 1),
     'blender': (4, 2, 0),
     'location': 'File > Import > Herosaver (.glb), View3D > Sidebar > Herosaver',
     'description': 'Import Herosaver GLBs sorted into collections per figure part',
@@ -158,15 +158,26 @@ def original_rest(bone):
     return Matrix([list(flat[i * 4:i * 4 + 4]) for i in range(4)])
 
 
+def bone_scale(bone):
+    """scale Herosaver removed from a bone's rest (herosaver_scale), e.g. -1 on one axis for a mirrored
+    companion: Heroforge mirrors a hawk or pet onto the other side with a negative scale"""
+    sc = bone.get('herosaver_scale')
+    if sc is None or len(sc) != 3 or any(abs(v) < 1e-6 for v in sc):
+        return Matrix.Identity(4)
+    return Matrix.Diagonal((sc[0], sc[1], sc[2], 1.0))
+
+
 def pose_like(arm, ref):
-    """pose `arm` so every bone matches the rest pose of the same-named bone of `ref`
+    """pose `arm` so every bone matches the rest pose of the same-named bone of `ref`, including the scale
+    Herosaver stored for it (a mirrored companion stays mirrored)
     (bones that reorient_bones turned keep that same turn relative to the imported bone)"""
     ref_bones = ref.data.bones
     for pb in sorted(arm.pose.bones, key=lambda b: depth(b.bone)):
         rb = ref_bones.get(pb.name)
         if rb is not None:
             turn = original_rest(pb.bone).inverted() @ pb.bone.matrix_local
-            pb.matrix = arm.matrix_world.inverted() @ ref.matrix_world @ original_rest(rb) @ turn
+            scale = bone_scale(rb) @ bone_scale(pb.bone).inverted()
+            pb.matrix = arm.matrix_world.inverted() @ ref.matrix_world @ original_rest(rb) @ scale @ turn
             bpy.context.view_layer.update()
 
 

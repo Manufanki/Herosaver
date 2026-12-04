@@ -153,6 +153,8 @@ export const buildArmatures = (object3d, options = {}) => {
   const addArmature = (skeleton, si, variant) => {
     // world matrix of every bone (bind or on-screen pose), scale removed (Blender rest bones carry no scale)
     const rest = new Map()
+    // the removed scale, when it isn't 1: e.g. a companion mirrored onto the other side has a negative scale
+    const scales = new Map()
     skeleton.bones.forEach((bone, i) => {
       if (!bone || !skeleton.boneInverses[i] || rest.has(bone)) return
       if (excluded(bone)) return
@@ -163,6 +165,7 @@ export const buildArmatures = (object3d, options = {}) => {
         : frameInverse.clone().multiply(bone.matrixWorld)
       safeDecompose(world, p, q, s)
       rest.set(bone, new Matrix4().compose(p.multiplyScalar(scale), q, one))
+      if (s.toArray().some(v => Math.abs(v - 1) > 1e-4)) scales.set(bone, s.toArray().map(v => Math.round(v * 1e5) / 1e5))
     })
     if (!rest.size) return
 
@@ -179,6 +182,8 @@ export const buildArmatures = (object3d, options = {}) => {
       b.name = unique(cleanName(src.name, `bone_${newBones.size}`), boneNames)
       // exported as glTF extras; tools/blender_rig_stl.py uses it to set use_deform
       b.userData.deform = deformBones.get(skeleton).has(src)
+      // the addon's pose step puts it back (a negative value mirrors the bone)
+      if (scales.has(src)) b.userData.herosaver_scale = scales.get(src)
       newBones.set(src, b)
     }
 
